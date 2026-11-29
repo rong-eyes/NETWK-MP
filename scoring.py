@@ -15,6 +15,8 @@ class CardInfo:
     shields: int = 0               
     vp: int = 0                    
     science: Optional[str] = None 
+    vp_rule: Optional[dict] = None
+
 
 @dataclass(frozen=True)
 class BoardStage:
