@@ -171,16 +171,7 @@ class Draft:
                 return completed, missing_peers
 
     #RESOLVE
-    def resolve_action(self):
-
-        card = self.current_selection["card_id"]
-
-        self.current_hand.remove(card)
-
-        # Temporary DISCARD behavior
-        print(f"Peer {self.peer.my_id} discarded card {card}")
-
-    """
+   
     def resolve_action(self):
         action = self.current_selection["action"]
         card = self.current_selection["card_id"]
@@ -203,7 +194,7 @@ class Draft:
         elif(action=="DISCARD"):
             self.game_session.discard(card)
             self.current_hand.remove(card)
-    """
+    
 
     #ANNOUNCE
     def announce_action(self):
