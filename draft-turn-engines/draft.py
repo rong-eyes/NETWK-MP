@@ -3,16 +3,17 @@ import threading #for barriers and syncing
 import hashlib #for SHA 256
 import secrets #for generating nonce
 from protocol import MsgType
-
+import error_handling as error
+import hmac
 #import the game resource , resource trading, and other files here
 
 import constants as const #might change
 
 #game_session is the game logic? idk subject to changre
 class Draft:
-    def __init__(self, peer, resource_trading, game_session):
+    def __init__(self, peer, public_log, resource_trading, game_session):
         self.peer = peer
-        self.public_log = peer.public_log
+        self.public_log = public_log
         self.resource_trading = resource_trading
         self.game_session = game_session
 
@@ -121,16 +122,7 @@ class Draft:
 
     #COMMIT PHASE
     def run_commit_phase(self):
-        #selected_card, action = self.game_session.choose_action(self.current_hand, self.current_turn)
-        
-        def choose_action(self, hand, turn):
-
-            selected_card = hand[0]
-            action = "DISCARD"
-
-            return selected_card, action
-
-        selected_card, action = choose_action(self.current_hand, self.current_turn)
+        selected_card, action = self.game_session.choose_action(self.current_hand, self.current_turn)
 
         nonce = secrets.token_bytes(32)
         self.current_selection = {"card_id": selected_card, "action": action, "nonce": nonce}
@@ -146,7 +138,7 @@ class Draft:
     def encode_commit(self, card_id, action,nonce):
         if isinstance(nonce, str):
             nonce = bytes.fromhex(nonce)
-        return(str(card_id).encode("utf-8") + action.encode("utf-8") + nonce)
+        return(str(card_id).encode("utf-8") + action.encode("utf-8") + nonce) #or action.encode("ascii")
 
     def wait_for_commits(self, expected_peers): 
         with self.condition:
@@ -208,7 +200,7 @@ class Draft:
             announcement["stage_index"] = self.peer.stage_index
 
         self.peer.broadcast(MsgType.ACTION_ANNOUNCE, announcement)
-        self.public_log.append_action(self.peer.my_id, announcement)
+        self.public_log.append_action(self.peer.my_id, announcement) #appends locally
 
     #HAND PASS
     def hand_pass(self):
@@ -281,7 +273,29 @@ class Draft:
             if sender not in self.commits: #prevents a retransmission or a duplicate cqrd_commit
                 self.commits[sender] = payload["commitment"]
                 self.condition.notify_all()
+
+    def verify_commit(self, sender_id, reveal):
+        expected = self.commits.get(sender_id)
+        if expected is None: #if a sender has previously committed
+            error.report_error(self.peer, error.ErrorCode.COMMITMENT_MISMATCH, sender_id, "CARD_REVEAL commitment does not have a CARD_COMMIT")
+            return False
+
+        card = reveal.get("card_id")
+        action = reveal.get("action")
+        nonce = reveal.get("nonce")
+        if card is None and action == "BUILD": #if a build does not have a card
+            error.report_error(self.peer, error.ErrorCode.COMMITMENT_MISMATCH, sender_id, "CARD_REVEAL for BUILD has no card")
+            return False
         
+        payload=f"{card}:{action}:{nonce}".encode("utf-8")
+        computed_commit = hashlib.sha256(payload).hexdigest()
+        #to compare the card reveal hash and the previous commit hash
+        if not hmac.compare_digest(computed_commit, expected):
+            error.report_error(self.peer, error.ErrorCode.COMMITMENT_MISMATCH, sender_id, "CARD_REVEAL does not match CARD_COMMIT")
+            return False
+
+        return True
+    
     def handle_card_reveal(self, sender_id, payload):
         if payload["age"] != self.age or payload["turn"] != self.turn:
             return
