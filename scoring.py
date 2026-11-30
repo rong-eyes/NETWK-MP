@@ -1,6 +1,6 @@
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from itertools import product
 from typing import Callable, Optional
 
@@ -36,8 +36,9 @@ class SeatView:
 CardDB = dict  
 
 def load_card_db(path: str) -> CardDB:
+    wanted = {f.name for f in fields(CardInfo)}
     with open(path, encoding="utf-8") as fh:
-        return {c["name"]: CardInfo(**c) for c in json.load(fh)}
+        return {c["name"]: CardInfo(**{k: v for k, v in c.items() if k in wanted}) for c in json.load(fh)}
 
 def neighbours(ring: list, seat: int) -> tuple:
     i, k = ring.index(seat), len(ring)
