@@ -5,20 +5,6 @@ This file contains all the constants and enums ineeded in the project
 Time here is relresented in seconds
 """
 
-T_ACK_DELAY = 0.05 #50MS 
-RTO_INIT = 0.2
-RTO_MAX = 3.2
-RETRY_MAX = 6 #not a time
-T_JOIN_TIMEOUT = 10
-T_SEED_TIMEOUT = 10
-T_TURN_TIMEOUT = 8
-T_RESOURCE_TIMEOUT = 5
-T_SCORE_TIMEOUT = 10
-T_LOBBY_ANNOUNCE_INTERVAL = 2
-T_LOBBY_STALE = 6
-T_LOBBY_QUIET = 3
-T_LOBBY_TIMEOUT = 120  
-
 #ENUMERATIONS: made easier for JSON validation
 
 class ErrorCode(StrEnum):
