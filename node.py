@@ -8,6 +8,8 @@ from typing import Callable, NamedTuple, Optional
 
 import verbose
 from channel import Channel
+from message.messages import (Message, Ping, Pong, Hello, HelloAck, PayloadError, deserialize, has_codec,
+                              normalize_payload)
 from protocol import (DIRECTED_TYPES, LOBBY_PORT, LOBBY_TYPES, UNRELIABLE_TYPES, MalformedPacket, MsgType,
                       Packet, PeerInfo, Timing, decode, encode)
 
@@ -50,6 +52,7 @@ class Incoming(NamedTuple):
     msg_type: MsgType
     payload: dict
     packet: Packet
+    message: Optional[Message] = None      # typed, validated view of `payload` (None if no codec exists)
 
 
 class Node:
@@ -57,8 +60,10 @@ class Node:
                  timing: Optional[Timing] = None, drop_rate: float = 0.0,
                  rng: Optional[random.Random] = None,
                  on_channel_failed: Optional[Callable[[int], None]] = None,
-                 on_malformed: Optional[Callable[[tuple, str], None]] = None):
+                 on_malformed: Optional[Callable[[tuple, str], None]] = None,
+                 validate_outgoing: bool = True):
         self.sock, self.session_id, self.my_id = sock, session_id, my_id
+        self.validate_outgoing = validate_outgoing   # False lets a test client send deliberately bad payloads
         self.manifest: dict = dict(manifest)                
         self.t = timing or Timing()
         self.drop_rate, self._rng = drop_rate, rng or random.Random()   
@@ -91,19 +96,40 @@ class Node:
         except OSError:
             pass
 
-    def send(self, peer_id: int, msg_type: MsgType, payload: dict) -> bool:
+    def _encode_payload(self, msg_type: MsgType, payload) -> dict:
+        """The single outgoing choke point: Message or dict -> validated payload dict."""
+        if isinstance(payload, Message):
+            if payload.TYPE != msg_type:
+                raise ValueError(f"{type(payload).__name__} is a {payload.TYPE.name}, not a {msg_type.name}")
+            return payload.to_payload(strict=self.validate_outgoing)
+        if self.validate_outgoing and has_codec(msg_type):
+            return normalize_payload(msg_type, payload)
+        return payload
+
+    def _send_encoded(self, peer_id: int, msg_type: MsgType, body: dict) -> bool:
         ch = self.channels[peer_id]
         if msg_type in UNRELIABLE_TYPES:
-            return ch.send_unreliable(msg_type, payload)
-        return ch.send(msg_type, payload)
+            return ch.send_unreliable(msg_type, body)
+        return ch.send(msg_type, body)
 
-    def broadcast(self, msg_type: MsgType, payload: dict) -> list:
+    def send(self, peer_id: int, msg_type: MsgType, payload) -> bool:
+        """`payload` may be a typed Message (preferred) or a plain dict (still accepted)."""
+        return self._send_encoded(peer_id, msg_type, self._encode_payload(msg_type, payload))
+
+    def broadcast(self, msg_type: MsgType, payload) -> list:
         if msg_type in DIRECTED_TYPES or msg_type in LOBBY_TYPES:
             raise ValueError(f"{msg_type.name} is not a game broadcast message")
-        return [pid for pid in sorted(self.live) if self.send(pid, msg_type, payload)]
+        body = self._encode_payload(msg_type, payload)        # validate once, not once per peer
+        return [pid for pid in sorted(self.live) if self._send_encoded(pid, msg_type, body)]
+
+    def send_message(self, peer_id: int, msg: Message) -> bool:
+        return self.send(peer_id, msg.TYPE, msg)
+
+    def broadcast_message(self, msg: Message) -> list:
+        return self.broadcast(msg.TYPE, msg)
 
     def ping(self, peer_id: int) -> bool:
-        return self.send(peer_id, MsgType.PING, {"sent_at_ms": time.monotonic_ns() // 1_000_000})
+        return self.send_message(peer_id, Ping(sent_at_ms=time.monotonic_ns() // 1_000_000))
 
     def mark_disconnected(self, peer_id: int) -> None:
         self.live.discard(peer_id)
@@ -170,31 +196,30 @@ class Node:
 
     def _dispatch(self, pid: int, pkt: Packet) -> None:
         t, body = pkt.msg_type, pkt.payload or {}
+        try:
+            msg = deserialize(t, body) if has_codec(t) else None   # one validation point for every type
+        except PayloadError as exc:
+            # The channel already ACKed this packet, so the sender will not retransmit it;
+            # we drop it and report it (Section 11.2: MALFORMED_MESSAGE).
+            self._malformed(pid, str(exc))
+            return
         ch = self.channels[pid]
         if t == MsgType.PING:
-            echo = body.get("sent_at_ms")
-            if isinstance(echo, int):
-                self.send(pid, MsgType.PONG, {"echo_sent_at_ms": echo})  
-            else:
-                self._malformed(pid, "PING without integer sent_at_ms")
+            self.send_message(pid, Pong(echo_sent_at_ms=msg.sent_at_ms))
         elif t == MsgType.PONG:
-            echo = body.get("echo_sent_at_ms")
-            if isinstance(echo, int):
-                rtt = max((time.monotonic_ns() // 1_000_000 - echo) / 1000.0, 0.0005)
-                ch.note_rtt(rtt)
-                ch.last_pong = time.monotonic()
-                self.inbox.put(Incoming(pid, MsgType.PONG, body, pkt))
-            else:
-                self._malformed(pid, "PONG without integer echo_sent_at_ms")
+            rtt = max((time.monotonic_ns() // 1_000_000 - msg.echo_sent_at_ms) / 1000.0, 0.0005)
+            ch.note_rtt(rtt)
+            ch.last_pong = time.monotonic()
+            self.inbox.put(Incoming(pid, MsgType.PONG, body, pkt, msg))
         elif t == MsgType.HELLO:
-            self._send_hello(pid)                   
-            self.send(pid, MsgType.HELLO_ACK, {})
+            self._send_hello(pid)
+            self.send_message(pid, HelloAck())
         elif t == MsgType.HELLO_ACK:
             with self._cond:
                 self._hello_acked.add(pid)
                 self._cond.notify_all()
         else:
-            self.inbox.put(Incoming(pid, MsgType(t), body, pkt))
+            self.inbox.put(Incoming(pid, MsgType(t), body, pkt, msg))
 
     def _malformed(self, pid: int, reason: str) -> None:
         verbose.info(f"MALFORMED payload from peer {pid}: {reason}")
@@ -206,7 +231,7 @@ class Node:
             if pid in self._hello_sent:
                 return
             self._hello_sent.add(pid)
-        self.send(pid, MsgType.HELLO, {})
+        self.send_message(pid, Hello())
 
     def handshake(self, timeout: Optional[float] = None) -> set:
         
