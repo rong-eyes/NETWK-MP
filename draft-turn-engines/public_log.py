@@ -5,7 +5,7 @@ class PublicLog:
     def __init__(self, peer):
         self.events = [] #list of message types
         self.seen_actions = set()
-        self.lock = threading.lock() #prevents two threads from reading or modifying at the same tim e
+        self.lock = threading.Lock() #prevents two threads from reading or modifying at the same tim e
                                      #like a "wait for yout turn"
 
     def append_action(self, sender_id, payload):
