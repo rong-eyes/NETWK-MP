@@ -14,6 +14,7 @@ from common.node import open_lobby_socket
 from common.protocol import (LOBBY_PORT, LOBBY_SENTINEL, LOBBY_TYPES, MAX_PLAYERS, MIN_PLAYERS, MalformedPacket,
                       MsgType, Packet, PeerInfo, Timing, decode, encode, lobby_id_from_room)
 
+
 def participants_hash(ids) -> str:
     return hashlib.sha256(json.dumps(sorted(ids), separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -98,11 +99,11 @@ class Lobby:
 
     def _send(self, msg: Message) -> None:
         pkt = to_packet(msg, self.lobby_id, LOBBY_SENTINEL)
-        verbose.packet("SEND", pkt, "broadcast")
+        verbose.packet("SEND",f"broadcast", pkt.msg_type, pkt.seq, f"ack={pkt.ack}")
         try:
             self.sock.sendto(encode(pkt), self.bcast)
         except OSError as exc:
-            verbose.info(f"lobby broadcast failed: {exc}")
+            verbose.info("LOBBY",f"lobby broadcast failed: {exc}")
 
     def _announce(self) -> None:
         me = self.roster[self.my_id]
@@ -128,15 +129,15 @@ class Lobby:
         try:
             pkt = decode(data)
         except MalformedPacket as exc:
-            verbose.info(f"MALFORMED lobby datagram from {addr[0]}: {exc}")
+            verbose.info("MALFORMED", f"MALFORMED lobby datagram from {addr[0]}: {exc}")
             return
         if pkt.session_id != self.lobby_id or pkt.msg_type not in LOBBY_TYPES or pkt.sender != LOBBY_SENTINEL:
             return                                       
-        verbose.packet("RECV", pkt, f"{addr[0]}")
+        verbose.packet("RECV", f"{addr[0]}:{addr[1]}", pkt.msg_type, pkt.seq, f"ack={pkt.ack}")
         try:
             msg = from_packet(pkt)                       # typed + validated, or PayloadError
         except PayloadError as exc:
-            verbose.info(f"MALFORMED lobby payload from {addr[0]}: {exc}")
+            verbose.info("MALFORMED", f"MALFORMED lobby payload from {addr[0]}: {exc}")
             return
         now = time.monotonic()
         if isinstance(msg, LobbyStartVote):
@@ -179,7 +180,7 @@ class Lobby:
         if sender is None:                               
             by_ip = [p for p, e in self.roster.items() if e.host == addr[0]]
             if len(by_ip) != 1:                          
-                verbose.info(f"cannot tell who sent LOBBY_START_ACK from {addr[0]}; ignored")
+                verbose.info("LOBBY", f"cannot tell who sent LOBBY_START_ACK from {addr[0]}; ignored")
                 return
             sender = by_ip[0]
         self.acks.setdefault(h, {})[sender] = now
