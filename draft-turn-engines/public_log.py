@@ -1,12 +1,50 @@
 import threading
 from protocol import MsgType
+from randomness_ceremony.seed import SeedResult
+
+from dataclasses import dataclass
+
+@dataclass
+class WonderState:
+    id: str
+    stages_built: int = 0
 
 class PublicLog:
-    def __init__(self, peer):
+    def __init__(self, seed_result: SeedResult, card_db, wonders):
         self.events = [] #list of message types
         self.seen_actions = set()
         self.lock = threading.Lock() #prevents two threads from reading or modifying at the same tim e
                                      #like a "wait for yout turn"
+        
+        self.seed_result = seed_result
+        self.num_players = len(seed_result.ring) #original ring
+        self.card_db = card_db
+        self.wonders = wonders
+
+        self.tableaus = {seat: [] for seat in range(self.num_players)}
+        self.wonder_states = {}
+        self.wonder_states = {}
+
+        for seat, peer_id in enumerate(seed_result.ring):
+            wonder_id, side = seed_result.wonders[peer_id]
+            self.wonder_states[seat] = WonderState(id=wonder_id)
+        
+
+        @property
+        def num_players(self):
+            return self.num_players
+
+    def get_tableau(self, seat):
+        with self.lock:
+            return self.tableaus[seat]
+
+    def get_wonder(self, seat):
+        with self.lock:
+            wonder = self.wonder_states[seat]
+            return WonderState(id=wonder.id, stages_built=wonder.stages_built)
+
+    def get_tradable_production(seat, resource):
+        pass
 
     def append_action(self, sender_id, payload):
         age = payload["age"]
@@ -28,8 +66,10 @@ class PublicLog:
             if action == "BUILD":
                 event["card_id"] = payload["card_id"]
                 event["cost_paid"] = payload["cost_paid"]
+                self.tableaus[sender_id].append(payload["card_id"])
             elif action == "WONDER_STAGE":
                 event["stage_index"] = payload["stage_index"]
+                self.wonder_states[sender_id].stages_built += 1
             elif action == "DISCARD":
                 pass
             else:
