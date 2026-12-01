@@ -170,6 +170,7 @@ class Draft:
         #information that needs to be known that is not in the public_log
         self.commits = {} #records both your and other peers commits
         self.reveals = {} #recorss hoth your andf other peers commits
+        self.announcements = {}
         self.incoming_hand = None
         self.missed_commit_barriers = {}
         self.condition = threading.Condition()#keeps every other modukle of the program in sync
@@ -186,6 +187,8 @@ class Draft:
         self.dispatch_thread = None
         self.deffered_messages = [] #for accidental reception of resource trading messages since they run at the same time
         self.processed_announcements = set() #added reliability layer that prevents the same announcement from being applied twice
+        self.pending_messages = defaultdict(list)
+        self.dispatch_lock = threading.Lock() #prevents two threads from reading or modifying at the same time
 
         # Track which local actions have already changed local state.
         # ResourceTrading modifies the local state for BUILD and its
@@ -227,6 +230,8 @@ class Draft:
 
     def dispatch_messages(self):
         """Receives Node messages and routes them to their owners."""
+        message_types = {MsgType.CARD_COMMIT: "COMMIT", MsgType.CARD_REVEAL: "REVEAL", MsgType.ACTION_ANNOUNCE: "ANNOUNCE", MsgType.HAND_PASS: "PASS"}
+
         while self.running:
             incoming = self.peer.recv(timeout=0.1)
 
@@ -246,16 +251,28 @@ class Draft:
                 # the Node/serialization boundary before reaching here.
                 continue
 
-            handler = self.handlers.get(incoming.msg_type)
+            #to be able to compare
+            PHASE_ORDER = {"COMMIT": 0, "REVEAL": 1, "RESOLVE": 2, "ANNOUNCE": 3, "PASS": 4}
 
-            if handler is not None:
-                handler(incoming.peer_id, payload)
+            if incoming.msg_type in message_types:
+                message_position = (payload.get("age"), payload.get("turn"))
+                current_position = (self.age, self.current_turn)
+
+                if message_position < current_position:
+                    continue #stale messgae; ignore
+                if message_position == current_position:
+                    if(self.phase is not None and PHASE_ORDER[required_phase] < PHASE_ORDER[self.phase]):
+                        continue #stale message; ignore
+
+                required_phase = message_types[incoming.msg_type]
+                if(message_position == current_position and required_phase == self.phase):
+                    handler = self.handlers.get(incoming.msg_type)
+                    if handler is not None:
+                        handler(incoming.peer_id, payload)
+                else:
+                    self.queue_pending_message(incoming.peer_id, incoming.msg_type, payload)
             else:
-                self.route_non_draft_message(
-                    incoming.peer_id,
-                    incoming.msg_type,
-                    payload,
-                )
+                self.route_non_draft_message(incoming.peer_id, incoming.msg_type, payload)
 
     def route_non_draft_message(self, sender_id, msg_type, payload):
         """
@@ -291,14 +308,29 @@ class Draft:
             return
 
         # Other messages may belong to GameSession or another phase.
-        self.deferred_messages.append(
-            Incoming(
-                sender_id,
-                msg_type,
-                payload,
-                None,
-            )
-        )
+        with self.dispatch_lock:
+            self.deferred_messages.append( Incoming(sender_id, msg_type, payload, None))
+
+    def queue_pending_message(self, incoming):
+        payload = incoming.payload
+        key = (payload.get("age"), payload.get("turn"), incoming.msg_type)
+
+        with self.dispatch_lock:
+            self.pending_messages[key].append(incoming)
+
+    def process_pending_messages(self):
+        message_types = {MsgType.CARD_COMMIT: "COMMIT", MsgType.CARD_REVEAL: "REVEAL", MsgType.ACTION_ANNOUNCE: "ANNOUNCE", MsgType.HAND_PASS: "PASS"}
+        key = (self.age, self.current_turn)
+
+        for msg_type, required_phase in message_types.items():
+            if required_phase != self.phase:
+                continue
+
+            message_key = (*key, msg_type)
+            messages = self.pending_messages.pop(message_key, [])
+
+            for incoming in messages:
+                self.route_non_draft_message(incoming)
 
     def start_dispatcher(self):
         self.running = True
@@ -320,6 +352,7 @@ class Draft:
             self.current_selection = {"card_id": None, "action": None, "nonce": None}
             self.commits.clear()
             self.reveals.clear()
+            self.announcements.clear()
 
             self.incoming_hand = None
             self.cost_paid = {"coins": 0, "resources_bought": []}
@@ -359,6 +392,7 @@ class Draft:
         self.reset_turn_state()
 
         self.phase = "COMMIT"
+        self.process_pending_messages()
         self.run_commit_phase()
 
         #BARRIER
@@ -367,6 +401,7 @@ class Draft:
 
         expected_reveals = set(self.commits.keys())
         self.phase="REVEAL"
+        self.process_pending_messages()
         self.run_reveal_phase()
 
         #BARRIER
@@ -380,9 +415,18 @@ class Draft:
         self.resolve_action()
 
         self.phase="ANNOUNCE"
+        self.process_pending_messages()
         self.announce_action()
 
+        #BARRIER
+        if not self.wait_for_announcements():                       #INTEGRATE DISCONNECTION MODULE HERE
+            raise DraftError(
+                f"Timed out waiting for ACTION_ANNOUNCE messages "
+                f"during Age {self.age}, turn {self.current_turn}."
+            )
+
         self.phase="PASS"
+        self.process_pending_messages()
         self.hand_pass()
 
     #COMMIT PHASE
@@ -590,7 +634,7 @@ class Draft:
 
         self.peer.broadcast(MsgType.ACTION_ANNOUNCE, announcement)
         self.process_action_announcement(self.peer.my_id, announcement, local=True)
-
+        self.announcements[self.peer.my_id] = dict(announcement)
 
     def process_action_announcement(self, sender_id, payload, local=False):
         #handles both appening to the public log and updating the game state in game logic
@@ -610,6 +654,23 @@ class Draft:
         self.game_logic.apply_public_action(sender_id, payload)
         self.processed_announcements.add(event_id)
         return True
+
+
+    def wait_for_announcements(self):
+        deadline = time.monotonic() + const.T_TURN_TIMEOUT
+        with self.condition:
+            while True:
+                expected = set(self.peer.live) | {self.peer.my_id}
+                if expected.issubset(self.announcements.keys()):
+                    return True
+
+                remaining = deadline - time.monotonic()
+
+                if remaining <= 0:
+                    missing = expected - set(self.announcements.keys())
+                    return False
+
+                self.condition.wait(timeout=remaining)
 
     #HAND PASS
     def hand_pass(self):
@@ -748,7 +809,13 @@ class Draft:
             return
         
         with self.condition:
-            self.process_action_announcement(sender_id, payload, local=False)
+            if sender_id in self.announcements:
+                return
+
+            processed = self.process_action_announcement(sender_id, payload, local=False)
+            if processed:
+                self.announcements[sender_id] = dict(payload)
+
             self.condition.notify_all()
         
     def handle_hand_pass(self, sender_id, payload): 
