@@ -8,12 +8,11 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-import verbose
+from verbose import verbose
 from message.messages import (LobbyLeave, LobbyPresence, LobbyStartAck, LobbyStartVote, Message, PayloadError, from_packet, to_packet)
-from node import open_lobby_socket
-from protocol import (LOBBY_PORT, LOBBY_SENTINEL, LOBBY_TYPES, MAX_PLAYERS, MIN_PLAYERS, MalformedPacket,
+from common.node import open_lobby_socket
+from common.protocol import (LOBBY_PORT, LOBBY_SENTINEL, LOBBY_TYPES, MAX_PLAYERS, MIN_PLAYERS, MalformedPacket,
                       MsgType, Packet, PeerInfo, Timing, decode, encode, lobby_id_from_room)
-
 
 def participants_hash(ids) -> str:
     return hashlib.sha256(json.dumps(sorted(ids), separators=(",", ":")).encode("utf-8")).hexdigest()
