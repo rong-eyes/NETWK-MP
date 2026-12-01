@@ -38,7 +38,10 @@ class PlayerView:
     """Local game state for one seat."""
 
     seat: int
-    coins: int = 7
+    coins: int = 3  # was 7; 7 Wonders starts with 3
+    built: List[Tuple[str, int]] = field(default_factory=list)  # (card_id, age built)
+    stage_ages: List[int] = field(default_factory=list)  # age of each wonder stage, in build order
+    military_tokens: List[int] = field(default_factory=list)
     tableau: List[str] = field(default_factory=list)
     discarded: List[str] = field(default_factory=list)
     wonder: Optional[WonderState] = None
@@ -60,11 +63,20 @@ class PlayerView:
 
 
 class GameLogic:
-    def __init__( self,my_seat: int, seed_result: Any, public_log: Any,chooser: Optional[Callable[..., Any]], cards_path: str = "cards.json",wonders_path: str = "wonders.json"):
+    def __init__(
+        self,
+        my_seat: int,
+        seed_result: Any,
+        public_log: Any,
+        chooser: Optional[Callable[..., Any]],
+        cards_path: str = "cards.json",
+        wonders_path: str = "wonders.json",
+    ):
         self.my_seat = int(my_seat)
         self.seed_result = seed_result
         self.public_log = public_log
         self.chooser = chooser
+        self.current_age: int = 1
 
         self.card_db = self._load_cards(cards_path)
         self.wonder_db = self._load_wonders(wonders_path)
@@ -331,7 +343,7 @@ class GameLogic:
     # Building and discarding
     # ------------------------------------------------------------------
 
-    def force_build_card(self, card_id: str, seat: int) -> None:
+    def force_build_card(self, card_id: str, seat: int, age: int) -> None:
         view = self._view(seat)
         card = self._card(card_id)
 
@@ -339,7 +351,7 @@ class GameLogic:
             raise GameLogicError(f"Card already built by seat {seat}: {card_id}")
 
         view.tableau.append(card_id)
-        view.built_card_ids.add(card_id)
+        view.built.append((card_id, age))
 
         # Immediate card effects.
         view.coins += int(card.get("coins_gain", 0))
@@ -483,6 +495,7 @@ class GameLogic:
         # Apply Wonder stage construction.
         view.wonder.stages_built += 1
         view.wonder_stages.append(stage_index)
+        view.stage_ages.append(self.current_age)
 
         view.vp += int(stage.get("vp", 0))
         view.shields += int(stage.get("shields", 0))
@@ -534,7 +547,7 @@ class GameLogic:
             card_id = payload.get("card_id")
             if not card_id:
                 raise GameLogicError("BUILD announcement is missing card_id.")
-            self.force_build_card(card_id, seat)
+            self.force_build_card(card_id, seat, age)
             payment = payload.get("cost_paid", {}) or {}
             coins = int(payment.get("coins", 0))
             # The local player's payment was already applied by ResourceTrading.
@@ -553,10 +566,15 @@ class GameLogic:
                 self._view(seller).coins += amount
 
         elif action == "WONDER_STAGE":
+            announced_index = int(payload.get("stage_index", -1))
+            # Avoid double-counting if build_next_wonder_stage already applied our own stage.
+            if seat == self.my_seat and announced_index in view.wonder_stages:
+                self._applied_actions.add(identity)
+                return
+
             stage = self._next_wonder_stage(seat)
             if stage is None:
                 raise GameLogicError(f"Seat {seat} has no remaining Wonder stages.")
-            announced_index = int(payload.get("stage_index", -1))
             if int(stage["stage"]) != announced_index:
                 raise GameLogicError(
                     f"Seat {seat} announced Wonder stage {announced_index}, "
@@ -565,6 +583,7 @@ class GameLogic:
 
             view.wonder.stages_built += 1
             view.wonder_stages.append(announced_index)
+            view.stage_ages.append(age)
             view.vp += int(stage.get("vp", 0))
             view.shields += int(stage.get("shields", 0))
             view.coins += int(stage.get("coins", 0))
