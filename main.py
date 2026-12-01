@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import queue
 import random
@@ -8,12 +9,19 @@ import threading
 import time
 
 import common.constants as const
-from verbose import verbose
+import verbose
 from draft_turn_engines.draft import Draft, DraftError
 from lobby.lobby import Lobby
 from common.node import Node, local_ip, open_game_socket
 from common.protocol import MIN_PLAYERS, MsgType, Timing
-from military_resolution_and_scoring.scoring import AgeEndTracker, ScoreConsensus, apply_age_end, score_all
+from military_resolution_and_scoring.scoring import (
+    AgeEndTracker,
+    ScoreConsensus,
+    apply_age_end,
+    card_db_from_raw,
+    score_all,
+    seat_views_from_game,
+)
 from randomness_ceremony.seed import SeedingAborted, run_randomness_ceremony
 
 ROMAN = {1: "I", 2: "II", 3: "III"}
@@ -23,13 +31,24 @@ ACTIONS = {"b": "BUILD", "build": "BUILD", "w": "WONDER_STAGE", "wonder": "WONDE
 class UserQuit(Exception):
     """Raised on the main thread when the player types /quit."""
 
+
+def _load_named_json(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if isinstance(data, dict):
+        return data
+    return {str(entry["name"]): entry for entry in data}
+
+
 def build_game_objects(node, seed_result, args, chooser):
     """Create the public log, game logic and resource trading. Adjust constructors to your files."""
     from game_logic import GameLogic        
     from draft_turn_engines.public_log import PublicLog
     from resource_trading.trading import ResourceTrading
 
-    public_log = PublicLog(seed_result=seed_result, card_db=args.cards, wonders=args.wonders)
+    card_db = _load_named_json(args.cards)
+    wonders = _load_named_json(args.wonders)
+    public_log = PublicLog(seed_result=seed_result, card_db=card_db, wonders=wonders)
     game_logic = GameLogic(my_seat=seed_result.my_seat, seed_result=seed_result, public_log=public_log,
                            chooser=chooser, cards_path=args.cards, wonders_path=args.wonders)
     trading = ResourceTrading(peer=node, public_log=public_log, game_logic=game_logic)
@@ -179,7 +198,7 @@ class Session:
         self.timing = Timing(t_turn_timeout=args.turn_timeout, t_lobby_timeout=args.lobby_timeout)
         self.cancel, self.quit, self.abort = threading.Event(), threading.Event(), threading.Event()
         self.state = "IDLE"
-        self.sock = self.node = self.draft = self.mailbox = self.game = None
+        self.sock = self.node = self.draft = self.mailbox = self.game = self.scoring_db = None
         self.result = self.seed = None
         self.names, self.chat_enabled = {}, False
         self.io = ConsoleIO(self.on_command, self.quit)
@@ -324,6 +343,7 @@ class Session:
         else:
             chooser = lambda hand, turn, can_build: self.io.prompt_action(hand, turn, can_build, think)
         public_log, self.game, trading = build_game_objects(self.node, self.seed, a, chooser)
+        self.scoring_db = card_db_from_raw(self.game.card_db)
         self.draft = Draft(self.node, public_log, self.seed, trading, self.game)
         self.draft.disconnect.add_abort_listener(self.on_abort)
         self.draft.disconnect.add_disconnect_listener(self.on_disconnect)
@@ -335,12 +355,13 @@ class Session:
 
     def play_age(self, age):                                     
         self.set_state(f"DEALT(Age={ROMAN[age]})")
+        self.game.current_age = age
         self.draft.run_current_age(age)                           
         return not self.abort.is_set()
 
     def age_end(self, age):                                      
         self.set_state(f"AGE_END(Age={ROMAN[age]})")
-        views, db = self.game.views, self.game.card_db
+        views, db = seat_views_from_game(self.game), self.scoring_db
         live = self.live_seats()
         my_seat = self.seed.my_seat
         tracker = AgeEndTracker(age, views, db, live)
@@ -367,7 +388,7 @@ class Session:
 
     def scoring(self):                                           
         self.set_state("SCORING")
-        views, db = self.game.views, self.game.card_db
+        views, db = seat_views_from_game(self.game), self.scoring_db
         live = self.live_seats()
         my_seat = self.seed.my_seat
         scores = score_all(views, db, live)
