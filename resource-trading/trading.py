@@ -90,49 +90,74 @@ class ResourceTrading:
     # ------------------------------------------------------------------
     # BUYER SIDE: Main entry point called from DraftEngine.resolve_action
     # ------------------------------------------------------------------
-    def run(self, card_id, draft_engine):
+
+    def pay_for_resources(self,cost,seat,card_id,draft_engine,direct_coin_cost=0):
         """
-        Executes private RESOLVE trading for `card_id`.
-        Returns the `cost_paid` dict on success, or None if forced to fallback to DISCARD.
+        Pays a resource cost using local production and neighbor trading.
+
+        Returns the payment details on success.
+        Returns None and performs a DISCARD fallback if resources
+        cannot be obtained.
         """
-        missing_resources = self.game_logic.get_missing_resources(card_id, self.peer.seat)
-        direct_coin_cost = self.game_logic.get_card_coin_cost(card_id)
+
+        missing_resources = (
+            self.game_logic.get_missing_resources_from_cost(cost, seat)
+        )
 
         total_coins_spent = direct_coin_cost
         resources_bought = []
+        planned_purchases = []
 
         left_seat, right_seat = self.get_adjacent_seats()
+
         neighbors = [
             ("LEFT", left_seat),
             ("RIGHT", right_seat)
         ]
 
+        # First, find offers for every missing resource.
+        # Do not send RESOURCE_BUY messages yet.
         for resource, qty_needed in missing_resources.items():
-            # Filter adjacent neighbors who publicly produce this resource
+
             producers = [
-                (direction, seat) for direction, seat in neighbors
-                if self.public_log.get_tradable_production(seat, resource) > 0
+                (direction, neighbor_seat)
+                for direction, neighbor_seat in neighbors
+                if self.public_log.get_tradable_production(
+                    neighbor_seat, resource
+                ) > 0
             ]
 
             offers = []
-            for direction, seat in producers:
-                offer = self._query_neighbor_with_retry(seat, resource)
-                if offer and offer["available_qty"] > 0:
-                    offers.append((seat, offer))
 
-            # Select offers (e.g., cheapest unit price first; replace with UI selection if interactive)
-            offers.sort(key=lambda item: item[1]["price_per_unit"])
+            for direction, neighbor_seat in producers:
+                offer = self._query_neighbor_with_retry(
+                    neighbor_seat, resource
+                )
+
+                if offer and offer["available_qty"] > 0:
+                    offers.append((neighbor_seat, offer))
+
+            offers.sort(
+                key=lambda item: item[1]["price_per_unit"]
+            )
 
             remaining_qty = qty_needed
-            for seat, offer in offers:
+
+            for neighbor_seat, offer in offers:
                 if remaining_qty <= 0:
                     break
 
-                buy_qty = min(remaining_qty, offer["available_qty"])
-                trade_coins = buy_qty * offer["price_per_unit"]
+                buy_qty = min(
+                    remaining_qty,
+                    offer["available_qty"]
+                )
 
-                # Send binding RESOURCE_BUY
-                self.peer.send_direct(seat, "RESOURCE_BUY", {
+                trade_coins = (
+                    buy_qty * offer["price_per_unit"]
+                )
+
+                planned_purchases.append({
+                    "seat": neighbor_seat,
                     "resource": resource,
                     "qty": buy_qty,
                     "coins": trade_coins
@@ -140,25 +165,70 @@ class ResourceTrading:
 
                 total_coins_spent += trade_coins
                 remaining_qty -= buy_qty
-                resources_bought.append({
-                    "from_seat": seat,
-                    "resource": resource,
-                    "qty": buy_qty
-                })
 
-            # If no neighbor supplied the resource in time -> mandatory DISCARD fallback
+            # If any resource cannot be obtained, fallback before
+            # committing any purchases.
             if remaining_qty > 0:
                 self._fallback_to_discard(card_id, draft_engine)
                 return None
 
-        # Deduct coins locally and finalize card build
+        # All resources are available. Now commit the purchases.
+        for purchase in planned_purchases:
+
+            self.peer.send_direct(
+                purchase["seat"],
+                "RESOURCE_BUY",
+                {
+                    "resource": purchase["resource"],
+                    "qty": purchase["qty"],
+                    "coins": purchase["coins"]
+                }
+            )
+
+            resources_bought.append({
+                "from_seat": purchase["seat"],
+                "resource": purchase["resource"],
+                "qty": purchase["qty"]
+            })
+
+        # Deduct the total coins after all purchases are committed.
         self.game_logic.spend_coins(total_coins_spent)
-        self.game_logic.force_build_card(card_id, self.peer.seat)
 
         return {
             "coins": total_coins_spent,
             "resources_bought": resources_bought
         }
+
+    def run(self, card_id, draft_engine):
+        """
+        Executes private RESOLVE trading for a normal card build.
+
+        Returns the cost_paid dictionary on success,
+        or None if forced to fallback to DISCARD.
+        """
+
+        card = self.game_logic._card(card_id)
+
+        cost = card.get("cost", {}) or {}
+        required_resources = cost.get("resources", {}) or {}
+
+        direct_coin_cost = self.game_logic.get_card_coin_cost(card_id)
+
+        payment = self.pay_for_resources(
+            cost=required_resources,
+            seat=self.peer.seat,
+            card_id=card_id,
+            draft_engine=draft_engine,
+            direct_coin_cost=direct_coin_cost
+        )
+
+        if payment is None:
+            return None
+
+        # Only normal BUILD actions reach this line.
+        self.game_logic.force_build_card(card_id,self.peer.seat)
+
+        return payment
 
     # ------------------------------------------------------------------
     # TIMEOUT, RETRY & CONSENSUS HELPERS
