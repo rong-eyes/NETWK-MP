@@ -45,7 +45,7 @@ class PayloadError(MalformedPacket, ValueError):
 
         if not self.field:
             field = prefix
-        elif self.field.startsWith("["):
+        elif self.field.startswith("["):
             field = prefix + self.field
         else:
             field = f"{prefix}.{self.field}"
