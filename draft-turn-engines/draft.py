@@ -2,12 +2,12 @@ import time
 import threading #for barriers and syncing
 import hashlib #for SHA 256
 import secrets #for generating nonce
-from protocol import MsgType
+from common.protocol import MsgType
 import hmac
 from typing import Optional
-from node import Node, Incoming
-from seed import SeedResult
-from messages import normalize_payload
+from common.node import Node, Incoming
+from randomness_ceremony.seed import SeedResult
+from message.messages import normalize_payload
 from common import constants as const 
 from collections import defaultdict, deque
 
