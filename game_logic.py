@@ -1,16 +1,4 @@
 """
-game_logic.py
-
-Game-state and rule handling for the 7 Wonders Duel UDP project.
-
-This module deliberately does not modify or replace Draft, ResourceTrading,
-PublicLog, or the networking layer. It exposes the interface currently used by
-main.py, Draft, and ResourceTrading.
-
-Expected constructor:
-    GameLogic(my_seat, seed_result, public_log, chooser,
-              cards_path="cards.json", wonders_path="wonders.json")
-
 Important integration note:
 ResourceTrading.run() is specifically a card-building operation: it calls
 force_build_card(). It must therefore not be used to pay for a Wonder stage.
@@ -450,37 +438,49 @@ class GameLogic:
                 return False
         return True
 
-    def build_next_wonder_stage( self, seat: int, card_id: str, resource_trading: Any, draft_engine: Any) -> Optional[Tuple[int, Dict[str, Any]]]:
+    def build_next_wonder_stage(self, seat: int, card_id: str, resource_trading: Any, draft_engine: Any) -> Optional[Tuple[int, Dict[str, Any]]]:
         """
         Build the next Wonder stage using the selected card as its construction
         card. The card is not built as a normal building.
 
-        This method checks and pays the Wonder's printed resource cost from
-        available production. The current ResourceTrading API only supports
-        buying resources for a card build, so it is intentionally not invoked
-        here (its run() method would force-build the card).
+        Pays the Wonder stage's resource cost using local production and
+        neighbor trading. If the required resources cannot be obtained,
+        the action falls back to DISCARD.
         """
+
         view = self._view(seat)
         stage = self._next_wonder_stage(seat)
+
         if stage is None:
-            raise GameLogicError(f"Seat {seat} has no remaining Wonder stages.")
+            raise GameLogicError(
+                f"Seat {seat} has no remaining Wonder stages."
+            )
 
         if card_id in view.built_card_ids:
-            raise GameLogicError(f"Card already built by seat {seat}: {card_id}")
+            raise GameLogicError(
+                f"Card already built by seat {seat}: {card_id}"
+            )
 
         cost = {
             str(resource).upper(): int(quantity)
             for resource, quantity in (stage.get("cost", {}) or {}).items()
         }
 
-        if not self._can_pay_without_trade(cost, seat):
-            raise GameLogicError(
-                "The Wonder stage cost cannot currently be paid from local "
-                "production. The existing ResourceTrading.run() API is for "
-                "card construction and cannot safely be reused for Wonder stages."
-            )
+        # Pay for the Wonder stage using the shared resource-trading system.
+        payment = resource_trading.pay_for_resources(
+            cost=cost,
+            seat=seat,
+            card_id=card_id,
+            draft_engine=draft_engine
+        )
+
+        # ResourceTrading already performed the fallback discard.
+        if payment is None:
+            return None
 
         stage_index = int(stage["stage"])
+
+        # Apply Wonder stage construction.
         view.wonder.stages_built += 1
         view.wonder_stages.append(stage_index)
 
@@ -490,8 +490,10 @@ class GameLogic:
         view.wild_science += int(stage.get("wild_science", 0))
 
         special = stage.get("special")
+
         if special == "PLAY_LAST_CARD":
             view.last_card_available = True
+
         elif special == "PLAY_DISCARDED":
             view.discarded_card_available = True
 
@@ -499,11 +501,9 @@ class GameLogic:
         view.discarded.append(card_id)
 
         # The stage's production effect begins after the stage is completed.
-        return stage_index, {
-            "coins": 0,
-            "resources_bought": [],
-            "resources_used": cost,
-        }
+        payment["resources_used"] = cost
+
+        return stage_index, payment
 
     # ------------------------------------------------------------------
     # Applying actions announced by other peers
