@@ -709,16 +709,16 @@ class Disconnect(Message):
 
 
 # Chat Here
-# @message(MsgType.DIRECT_MESSAGE)
-# @dataclass(**FRAMEKW)
-# class DirectMessage(Message):
-#     text: str = spec(Str(0, TEXT_MAX_BYTES))
+@message(MsgType.DIRECT_MESSAGE)
+@dataclass(**FRAMEKW)
+class DirectMessage(Message):
+    text: str = spec(Str(0, TEXT_MAX_BYTES))
 
 
-# @message(MsgType.GROUP_MESSAGE)
-# @dataclass(**FRAMEKW)
-# class GroupMessage(Message):
-#     text: str = spec(Str(0, TEXT_MAX_BYTES))
+@message(MsgType.GROUP_MESSAGE)
+@dataclass(**FRAMEKW)
+class GroupMessage(Message):
+    text: str = spec(Str(0, TEXT_MAX_BYTES))
 
 
 
