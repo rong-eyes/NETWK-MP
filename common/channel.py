@@ -5,7 +5,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from protocol import (FLAG_ACK, FLAG_RETRANSMIT, TYPE_BARE_ACK, UNRELIABLE_TYPES, MsgType, Packet,
+from .protocol import (FLAG_ACK, FLAG_RETRANSMIT, TYPE_BARE_ACK, UNRELIABLE_TYPES, MsgType, Packet,
                       Timing)
 
 RECV_BUFFER_LIMIT = 64
