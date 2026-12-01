@@ -8,15 +8,15 @@ T_RESOURCE_TIMEOUT = 2.0  # Section 10 timeout in seconds
 
 
 class ResourceTrading:
-    def __init__(self, peer, public_log, game_session):
+    def __init__(self, peer, public_log, game_logic):
         """
         peer: Local network peer interface (handles send_direct, broadcast, wait_for_reply, etc.)
         public_log: Read-only view of all players' built cards, wonders, and seats
-        game_session: Game state manager (coins, card costs, discard logic)
+        game_logic: Game state manager (coins, card costs, discard logic)
         """
         self.peer = peer
         self.public_log = public_log
-        self.game_session = game_session
+        self.game_logic = game_logic
 
     def get_adjacent_seats(self):
         """Returns (left_seat, right_seat) based on 7 Wonders seating order."""
@@ -35,15 +35,23 @@ class ResourceTrading:
         buyer_wonder = self.public_log.get_wonder(buyer_seat)
 
         if resource in RAW_MATERIALS:
-            if direction == "LEFT" and "WEST_TRADING_POST" in buyer_tableau:
+            if direction == "LEFT" and (
+                "West Trading Post" in buyer_tableau or "WEST_TRADING_POST" in buyer_tableau
+            ):
                 return 1
-            if direction == "RIGHT" and "EAST_TRADING_POST" in buyer_tableau:
+            if direction == "RIGHT" and (
+                "East Trading Post" in buyer_tableau or "EAST_TRADING_POST" in buyer_tableau
+            ):
                 return 1
-            if buyer_wonder.id == "OLYMPIA_B" and buyer_wonder.stages_built >= 1:
+            if (
+                buyer_wonder.id in ("Olympia", "OLYMPIA_B")
+                and getattr(buyer_wonder, "side", "B") == "B"
+                and buyer_wonder.stages_built >= 1
+            ):
                 return 1
 
         if resource in MANUFACTURED_GOODS:
-            if "MARKETPLACE" in buyer_tableau:
+            if "Marketplace" in buyer_tableau or "MARKETPLACE" in buyer_tableau:
                 return 1
 
         return 2
@@ -77,7 +85,7 @@ class ResourceTrading:
         Refusal is illegal; record the incoming coins.
         """
         coins_received = payload["coins"]
-        self.game_session.add_coins(coins_received)
+        self.game_logic.add_coins(coins_received)
 
     # ------------------------------------------------------------------
     # BUYER SIDE: Main entry point called from DraftEngine.resolve_action
@@ -87,8 +95,8 @@ class ResourceTrading:
         Executes private RESOLVE trading for `card_id`.
         Returns the `cost_paid` dict on success, or None if forced to fallback to DISCARD.
         """
-        missing_resources = self.game_session.get_missing_resources(card_id, self.peer.seat)
-        direct_coin_cost = self.game_session.get_card_coin_cost(card_id)
+        missing_resources = self.game_logic.get_missing_resources(card_id, self.peer.seat)
+        direct_coin_cost = self.game_logic.get_card_coin_cost(card_id)
 
         total_coins_spent = direct_coin_cost
         resources_bought = []
@@ -144,8 +152,8 @@ class ResourceTrading:
                 return None
 
         # Deduct coins locally and finalize card build
-        self.game_session.spend_coins(total_coins_spent)
-        self.game_session.force_build_card(card_id, self.peer.seat)
+        self.game_logic.spend_coins(total_coins_spent)
+        self.game_logic.force_build_card(card_id, self.peer.seat)
 
         return {
             "coins": total_coins_spent,
@@ -187,7 +195,7 @@ class ResourceTrading:
         Converts uncompletable BUILD into a legal DISCARD (+3 coins)
         and updates draft_engine selection for announce_action().
         """
-        self.game_session.discard(card_id)  # Grants +3 coins
+        self.game_logic.discard(card_id)  # Grants +3 coins
         draft_engine.current_selection["action"] = "DISCARD"
         draft_engine.cost_paid = {"coins": 0, "resources_bought": []}
         # Optional disclosure per Section 7.8 step 3:
