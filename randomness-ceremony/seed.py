@@ -6,9 +6,9 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-import verbose
-from node import Incoming, Node
-from protocol import MAX_PLAYERS, MIN_PLAYERS, MsgType
+from verbose import verbose
+from common.node import Incoming, Node
+from common.protocol import MAX_PLAYERS, MIN_PLAYERS, MsgType
 
 _HEX = set("0123456789abcdef")
 
