@@ -305,16 +305,14 @@ class RandomnessCeremony:
             return True
 
         self._collect_barrier(MsgType.RING_CONFIRM, timeout, valid_ring_confirm)
-        verbose.info(
-            f"SEEDING complete: seat={result.my_seat}, wonder={my_board} ({my_side}), ring={result.ring}"
-        )
+        verbose.info("SEEDING", f"SEEDING complete: seat={result.my_seat}, wonder={my_board} ({my_side}), ring={result.ring}")
         return result
 
 
 def run_randomness_ceremony(
     node: Node,
-    cards_path: str = "cards.json",
-    wonders_path: str = "wonders.json",
+    cards_path: str = "randomness_ceremony/cards.json",
+    wonders_path: str = "randomness_ceremony/wonders.json",
     both_sides: bool = True,
 ) -> tuple[SeedResult, list[Incoming]]:
     """Convenience entrypoint returning (SeedResult, any_buffered_chat_messages)."""
