@@ -1,4 +1,3 @@
-
 import time
 import threading
 import hashlib
@@ -109,14 +108,7 @@ class ResourceTradingPeerAdapter:
 
 class Draft:
 
-    def __init__(
-        self,
-        node: Node,
-        public_log,
-        seed_result: SeedResult,
-        resource_trading,
-        game_logic
-    ):
+    def __init__(self,node: Node,public_log,seed_result: SeedResult,resource_trading, game_logic):
         self.peer = node
         self.public_log = public_log
         self.resource_trading = resource_trading
@@ -195,11 +187,7 @@ class Draft:
 
     # Verbose logging
     def log(self, message):
-        verbose.info(
-            "DRAFT",
-            f"Age {self.age}, Turn {self.current_turn}, "
-            f"Phase {self.phase}: {message}"
-        )
+        verbose.info("DRAFT", f"Age {self.age}, Turn {self.current_turn}, " f"Phase {self.phase}: {message}")
 
     def on_peer_disconnected(self, record):
         with self.condition:
@@ -208,18 +196,13 @@ class Draft:
         with self.resource_peer.offer_condition:
             self.resource_peer.offer_condition.notify_all()
 
-        verbose.warn(
-            "DRAFT",
-            f"Peer {record.peer_id} disconnected: {record.reason}."
-        )
+        verbose.warn("DRAFT", f"Peer {record.peer_id} disconnected: {record.reason}.")
 
     def validate_payload(self, msg_type: MsgType, payload: dict) -> dict:
         try:
             return normalize_payload(msg_type, payload)
         except Exception as exc:
-            raise DraftError(
-                f"Invalid outgoing {msg_type.name} payload: {exc}"
-            ) from exc
+            raise DraftError(f"Invalid outgoing {msg_type.name} payload: {exc}") from exc
 
     def broadcast_message(self, msg_type: MsgType, payload: dict):
         normalized = self.validate_payload(msg_type, payload)
@@ -265,50 +248,28 @@ class Draft:
                 continue
 
             if incoming.msg_type not in message_phases:
-                self.route_non_draft_message(
-                    incoming.peer_id,
-                    incoming.msg_type,
-                    payload
-                )
+                self.route_non_draft_message(incoming.peer_id,incoming.msg_type, payload)
                 continue
 
             required_phase = message_phases[incoming.msg_type]
 
-            message_position = (
-                payload["age"],
-                payload["turn"]
-            )
+            message_position = (payload["age"],payload["turn"])
 
-            current_position = (
-                self.age,
-                self.current_turn
-            )
+            current_position = (self.age, self.current_turn)
 
             if self.age is None:
-                self.queue_pending_message(
-                    incoming.peer_id,
-                    incoming.msg_type,
-                    payload
-                )
+                self.queue_pending_message(incoming.peer_id, incoming.msg_type, payload)
                 continue
 
             if message_position > current_position:
-                self.queue_pending_message(
-                    incoming.peer_id,
-                    incoming.msg_type,
-                    payload
-                )
+                self.queue_pending_message(incoming.peer_id, incoming.msg_type,payload)
                 continue
 
             if message_position < current_position:
                 continue
 
             if self.phase is None:
-                self.queue_pending_message(
-                    incoming.peer_id,
-                    incoming.msg_type,
-                    payload
-                )
+                self.queue_pending_message(incoming.peer_id, incoming.msg_type, payload)
                 continue
 
             if phase_order[required_phase] < phase_order[self.phase]:
@@ -320,11 +281,7 @@ class Draft:
                 if handler is not None:
                     handler(incoming.peer_id, payload)
             else:
-                self.queue_pending_message(
-                    incoming.peer_id,
-                    incoming.msg_type,
-                    payload
-                )
+                self.queue_pending_message(incoming.peer_id, incoming.msg_type, payload)
 
     def route_non_draft_message(self, sender_id, msg_type, payload):
         sender_seat = self.seat_of.get(sender_id)
@@ -333,10 +290,7 @@ class Draft:
             return
 
         if msg_type == MsgType.RESOURCE_QUERY:
-            self.resource_trading.on_resource_query(
-                sender_seat,
-                payload,
-            )
+            self.resource_trading.on_resource_query(sender_seat, payload)
             return
 
         if msg_type == MsgType.RESOURCE_OFFER:
@@ -379,11 +333,7 @@ class Draft:
         if msg_type is None:
             return
 
-        message_key = (
-            self.age,
-            self.current_turn,
-            msg_type
-        )
+        message_key = (self.age,self.current_turn, msg_type)
 
         with self.dispatch_lock:
             messages = self.pending_messages.pop(
@@ -400,10 +350,7 @@ class Draft:
 
         self.running = True
 
-        self.dispatch_thread = threading.Thread(
-            target=self.dispatch_messages,
-            daemon=True
-        )
+        self.dispatch_thread = threading.Thread(target=self.dispatch_messages,daemon=True)
 
         self.dispatch_thread.start()
 
@@ -450,17 +397,12 @@ class Draft:
             dealt_hand = self.seed_result.my_hands[age]
 
         if len(dealt_hand) != 7:
-            raise DraftError(
-                f"Must begin with 7 cards, received only {len(dealt_hand)}"
-            )
+            raise DraftError(f"Must begin with 7 cards, received only {len(dealt_hand)}")
 
         self.age = age
         self.current_hand = list(dealt_hand)
 
-        self.log(
-            f"Starting Age {age}. Initial hand: "
-            f"{len(self.current_hand)} cards."
-        )
+        self.log(f"Starting Age {age}. Initial hand: " f"{len(self.current_hand)} cards.")
 
         if not self.running:
             self.start_dispatcher()
@@ -471,17 +413,12 @@ class Draft:
             expected_hand_size = 8 - turn
 
             if expected_hand_size != len(self.current_hand):
-                raise DraftError(
-                    f"Invalid hand size. Expected size: {expected_hand_size}, "
-                    f"Received size: {len(self.current_hand)}"
-                )
+                raise DraftError(f"Invalid hand size. Expected size: {expected_hand_size}, "f"Received size: {len(self.current_hand)}")
 
             self.run_turn()
 
         if self.current_hand:
-            raise DraftError(
-                f"Ended the Age with {self.current_hand} still in hand"
-            )
+            raise DraftError(f"Ended the Age with {self.current_hand} still in hand")
 
     def run_turn(self):
         self.reset_turn_state()
@@ -923,90 +860,63 @@ class Draft:
                 self.condition.wait(timeout=0.1)
 
     # Hand pass
+    
     def hand_pass(self):
         outgoing_id = self.get_outgoing_neighbour()
         incoming_id = self.get_incoming_neighbour()
 
         if outgoing_id is None or incoming_id is None:
-            raise DraftError(
-                "Cannot determine active neighbours for hand passing."
-            )
+            raise DraftError("No valid neighbor available for hand passing")
 
-        if self.current_turn == 6:
-            if self.current_hand:
-                raise DraftError(
-                    "The sixth-turn hand pass must contain zero cards."
-                )
+        expected_size = 0 if self.current_turn == 6 else 7 - self.current_turn
 
-        elif len(self.current_hand) != 7 - self.current_turn:
-            raise DraftError(
-                f"Invalid outgoing hand size: {len(self.current_hand)}."
-            )
+        if len(self.current_hand) != expected_size:
+            raise DraftError(f"Cannot pass hand: expected {expected_size} cards, "f"got {len(self.current_hand)}")
 
         payload = {
             "age": self.age,
             "turn": self.current_turn,
-            "cards": list(self.current_hand)
+            "cards": self.current_hand.copy()
         }
 
-        payload = self.validate_payload(
-            MsgType.HAND_PASS,
-            payload
-        )
+        payload = self.validate_payload(MsgType.HAND_PASS, payload)
 
-        # Set this before sending or processing pending messages.
+        # Set the expected incoming sender before sending.
         self.expected_hand_sender = incoming_id
 
-        sent = self.peer.send(
-            outgoing_id,
-            MsgType.HAND_PASS,
-            payload
-        )
+        # Keep looking for the next valid outgoing neighbor if one disconnects.
+        while outgoing_id is not None:
+            if outgoing_id not in self.peer.live:
+                outgoing_id = self.get_outgoing_neighbour()
+                continue
 
-        if not sent:
-            if outgoing_id in self.peer.live:
-                raise DraftError(
-                    f"Could not send hand pass to peer {outgoing_id}."
-                )
+            if self.peer.send(outgoing_id, MsgType.HAND_PASS, payload):
+                break
 
-            # The outgoing peer disconnected. Recalculate the neighbor.
-            outgoing_id = self.get_outgoing_neighbour()
+            # If the send failed because the peer disconnected,
+            # recalculate the outgoing neighbor.
+            if outgoing_id not in self.peer.live:
+                outgoing_id = self.get_outgoing_neighbour()
+                continue
 
-            if outgoing_id is None:
-                raise DraftError(
-                    "No active outgoing neighbor remains."
-                )
+            raise DraftError(f"Failed to send HAND_PASS to peer {outgoing_id}")
 
-            sent = self.peer.send(
-                outgoing_id,
-                MsgType.HAND_PASS,
-                payload
-            )
+        if outgoing_id is None:
+            raise DraftError("No available outgoing neighbor for HAND_PASS")
 
-            if not sent:
-                raise DraftError(
-                    f"Could not send hand pass to peer {outgoing_id}."
-                )
+        # Wait for the hand from the current incoming neighbor.
+        incoming_hand = self.wait_incoming_hand(incoming_id)
 
-        self.current_hand = self.wait_incoming_hand(incoming_id)
+        if incoming_hand is None:
+            raise DraftError("Failed to receive incoming hand")
 
-        expected_size = (
-            0 if self.current_turn == 6
-            else 7 - self.current_turn
-        )
+        if len(incoming_hand) != expected_size:
+            raise DraftError(f"Received hand has {len(incoming_hand)} cards; "f"expected {expected_size}")
 
-        if len(self.current_hand) != expected_size:
-            raise DraftError(
-                f"Invalid received hand size: expected {expected_size}, "
-                f"received {len(self.current_hand)}."
-            )
-
+        self.current_hand = list(incoming_hand)
         self.incoming_hand = None
         self.expected_hand_sender = None
 
-        self.log(
-            f"Hand pass completed. New hand size: {len(self.current_hand)}."
-        )
 
     def get_neighbour(self, direction):
         if direction == "LEFT":
@@ -1036,7 +946,6 @@ class Draft:
 
         if self.age == 2:
             return self.get_neighbour("RIGHT")
-
         return None
 
     def get_incoming_neighbour(self):
@@ -1045,7 +954,6 @@ class Draft:
 
         if self.age == 2:
             return self.get_neighbour("LEFT")
-
         return None
 
     def wait_incoming_hand(self, incoming_id):
@@ -1058,49 +966,33 @@ class Draft:
         with self.condition:
             while True:
                 if self.disconnect.alive_count() < 3:
-                    raise DraftError(
-                        "Fewer than 3 players remain. The game must abort."
-                    )
+                    raise DraftError("Fewer than 3 players remain. The game must abort.")
 
                 if self.incoming_hand is not None:
-                    self.log(
-                        f"Received hand containing "
-                        f"{len(self.incoming_hand)} cards."
-                    )
+                    self.log(f"Received hand containing "f"{len(self.incoming_hand)} cards.")
 
                     return list(self.incoming_hand)
 
                 current_incoming = self.get_incoming_neighbour()
 
                 if current_incoming is None:
-                    raise DraftError(
-                        "No active incoming neighbor remains."
-                    )
+                    raise DraftError("No active incoming neighbor remains.")
 
                 if current_incoming != self.expected_hand_sender:
                     self.expected_hand_sender = current_incoming
 
-                    self.log(
-                        f"Incoming neighbor changed to peer "
-                        f"{current_incoming}."
-                    )
+                    self.log(f"Incoming neighbor changed to peer "f"{current_incoming}.")
 
                 self.condition.wait(timeout=0.1)
 
     # Message handlers
     def handle_card_commit(self, sender_id, payload):
-        if (
-            payload["age"] != self.age
-            or payload["turn"] != self.current_turn
-        ):
+        if (payload["age"] != self.age or payload["turn"] != self.current_turn):
             return
 
         commitment = payload.get("commitment")
 
-        if (
-            not isinstance(commitment, str)
-            or len(commitment) != 64
-        ):
+        if (not isinstance(commitment, str) or len(commitment) != 64):
             return
 
         try:
@@ -1114,29 +1006,16 @@ class Draft:
 
             self.commits[sender_id] = commitment
 
-            self.log(
-                f"Received CARD_COMMIT from peer {sender_id}."
-            )
+            self.log(f"Received CARD_COMMIT from peer {sender_id}.")
 
             self.condition.notify_all()
 
     def verify_commit(self, commitment, card_id, action, nonce):
-        calculated = self.calculate_commit(
-            card_id,
-            action,
-            nonce
-        )
-
-        return hmac.compare_digest(
-            calculated,
-            commitment
-        )
+        calculated = self.calculate_commit(card_id, action,nonce)
+        return hmac.compare_digest(calculated,commitment)
 
     def handle_card_reveal(self, sender_id, payload):
-        if (
-            payload["age"] != self.age
-            or payload["turn"] != self.current_turn
-        ):
+        if (payload["age"] != self.age or payload["turn"] != self.current_turn):
             return
 
         with self.condition:
@@ -1167,18 +1046,8 @@ class Draft:
                 if not isinstance(card_id, str):
                     return
 
-                if not self.verify_commit(
-                    commitment,
-                    card_id,
-                    action,
-                    nonce,
-                ):
-                    self.disconnect.report_violation(
-                        const.ErrorCode.COMMITMENT_MISMATCH,
-                        peer_id=sender_id,
-                        detail="CARD_REVEAL does not match CARD_COMMIT.",
-                        disconnect=True,
-                    )
+                if not self.verify_commit(commitment,card_id, action,nonce):
+                    self.disconnect.report_violation(const.ErrorCode.COMMITMENT_MISMATCH,peer_id=sender_id,detail="CARD_REVEAL does not match CARD_COMMIT.", disconnect=True)
                     return
 
             # WONDER_STAGE and DISCARD omit card_id by design.
@@ -1186,9 +1055,7 @@ class Draft:
 
             self.reveals[sender_id] = dict(payload)
 
-            self.log(
-                f"Accepted CARD_REVEAL from peer {sender_id}."
-            )
+            self.log(f"Accepted CARD_REVEAL from peer {sender_id}.")
 
             self.condition.notify_all()
 
@@ -1205,21 +1072,13 @@ class Draft:
                 except (KeyError, TypeError, ValueError):
                     return False
 
-                if not self.verify_commit(
-                    commitment,
-                    reveal["card_id"],
-                    reveal["action"],
-                    nonce
-                ):
+                if not self.verify_commit(commitment,reveal["card_id"],reveal["action"],nonce):
                     return False
 
         return True
 
     def handle_action_announce(self, sender_id, payload):
-        if (
-            payload["age"] != self.age
-            or payload["turn"] != self.current_turn
-        ):
+        if (payload["age"] != self.age or payload["turn"] != self.current_turn):
             return
 
         with self.condition:
@@ -1229,10 +1088,7 @@ class Draft:
             self.announcements[sender_id] = dict(payload)
             self.condition.notify_all()
 
-        self.process_action_announcement(
-            sender_id,
-            payload
-        )
+        self.process_action_announcement(sender_id, payload)
 
     def handle_hand_pass(self, sender_id, payload):
         cards = payload.get("cards")
@@ -1243,12 +1099,7 @@ class Draft:
         if any(not isinstance(card_id, str) for card_id in cards):
             return
 
-        if (
-            payload["age"] != self.age
-            or payload["turn"] != self.current_turn
-            or self.phase != "PASS"
-            or sender_id != self.get_incoming_neighbour()
-        ):
+        if (payload["age"] != self.age or payload["turn"] != self.current_turn or self.phase != "PASS" or sender_id != self.get_incoming_neighbour()):
             return
 
         expected_size = (
