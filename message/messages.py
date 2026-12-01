@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Optional, Union
 
 from common.constants import (INCIDENT_ID_HEX_LEN, LOBBY_PEER_ID_HEX_LEN, SHA256_HEX_LEN, Action,
                               DisconnectReason, ErrorCode, Resource)
-from protocol import (MAX_PLAYERS, TYPE_BARE_ACK, MalformedPacket, MsgType, Packet, decode, encode)
+from common.protocol import (MAX_PLAYERS, TYPE_BARE_ACK, MalformedPacket, MsgType, Packet, decode, encode)
 
 INT_MIN, INT_MAX = -(2 ** 63), 2 ** 63 - 1   # sanity bound so a hostile peer cannot send a huge int
 HAND_SIZE = 7                                # cards dealt per Age (Section 3)
