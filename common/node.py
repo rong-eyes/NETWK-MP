@@ -6,11 +6,11 @@ import time
 from functools import partial
 from typing import Callable, NamedTuple, Optional
 
-import verbose
-from channel import Channel
+from verbose import verbose
+from .channel import Channel
 from message.messages import (Message, Ping, Pong, Hello, HelloAck, PayloadError, deserialize, has_codec,
                               normalize_payload)
-from protocol import (DIRECTED_TYPES, LOBBY_PORT, LOBBY_TYPES, UNRELIABLE_TYPES, MalformedPacket, MsgType,
+from .protocol import (DIRECTED_TYPES, LOBBY_PORT, LOBBY_TYPES, UNRELIABLE_TYPES, MalformedPacket, MsgType,
                       Packet, PeerInfo, Timing, decode, encode)
 
 
@@ -160,7 +160,7 @@ class Node:
 
     def _transmit(self, peer_id: int, pkt: Packet) -> None:
         info: PeerInfo = self.manifest[peer_id]
-        verbose.packet("SEND", pkt, f"peer {peer_id}")
+        verbose.packet("SEND",f"peer {peer_id}", pkt.msg_type, pkt.seq, f"ack={pkt.ack}")
         try:
             self.sock.sendto(encode(pkt), (info.host, info.port))
         except OSError as exc:      
