@@ -1,7 +1,8 @@
+
 import time
-import threading #for barriers and syncing
-import hashlib #for SHA 256
-import secrets #for generating nonce
+import threading
+import hashlib
+import secrets
 from common.protocol import MsgType
 import hmac
 from typing import Optional
@@ -13,26 +14,19 @@ from collections import defaultdict, deque
 from disconnect.disconnect import DisconnectManager
 from verbose import verbose
 
+
 class DraftError(Exception):
-    '''RAISED WHEN DRAFT PHASE CANNOT CONTINUE SAFELY'''
+    """Raised when the draft phase cannot continue safely."""
+
 
 class ResourceTradingPeerAdapter:
     """
     Adapts the Node API to the peer interface expected by ResourceTrading.
-
-    ResourceTrading expects:
-        peer.seat
-        peer.send_direct(seat, message_name, payload)
-        peer.wait_for_direct(from_seat, message_name, timeout)
-        peer.broadcast(message_name, payload)
-
-    Node instead uses peer IDs and MsgType enum values.
     """
 
     def __init__(self, draft):
         self.draft = draft
         self.node = draft.peer
-
         self.seat = draft.my_seat
 
         self.seat_to_peer = {
@@ -45,19 +39,15 @@ class ResourceTradingPeerAdapter:
 
     @staticmethod
     def get_msg_type(message_name):
-        """Converts a string message name into its MsgType enum."""
         if isinstance(message_name, MsgType):
             return message_name
 
         try:
             return MsgType[message_name]
         except KeyError:
-            raise ValueError(
-                f"Unknown message type: {message_name}"
-            )
+            raise ValueError(f"Unknown message type: {message_name}")
 
     def get_peer_id(self, seat):
-        """Converts a seat number into its corresponding peer ID."""
         peer_id = self.seat_to_peer.get(seat)
 
         if peer_id is None:
@@ -66,12 +56,6 @@ class ResourceTradingPeerAdapter:
         return peer_id
 
     def send_direct(self, target_seat, message_name, payload):
-        """
-        Sends a message to a particular seat.
-
-        ResourceTrading uses seat numbers, while Node.send() requires
-        the destination peer ID.
-        """
         target_peer_id = self.get_peer_id(target_seat)
         msg_type = self.get_msg_type(message_name)
 
@@ -80,7 +64,6 @@ class ResourceTradingPeerAdapter:
         return self.node.send(target_peer_id, msg_type, payload)
 
     def deliver_offer(self, sender_seat, payload):
-        """Called by Draft when a RESOURCE_OFFER arrives."""
         key = (sender_seat, "RESOURCE_OFFER")
 
         with self.offer_condition:
@@ -88,11 +71,6 @@ class ResourceTradingPeerAdapter:
             self.offer_condition.notify_all()
 
     def wait_for_direct(self, from_seat, msg_type, timeout):
-        """
-        Waits for a direct reply from a particular seat.
-
-        ResourceTrading currently uses this for RESOURCE_OFFER.
-        """
         message_name = (
             msg_type.name
             if isinstance(msg_type, MsgType)
@@ -114,13 +92,6 @@ class ResourceTradingPeerAdapter:
             return self.pending_offers[key].popleft()
 
     def broadcast(self, message_name, payload):
-        """
-        Broadcasts a message through Node.
-
-        ResourceTrading uses this for TIMEOUT ERROR reports.
-        The timeout is handled by DisconnectManager, not broadcast
-        directly by this adapter.
-        """
         msg_type = self.get_msg_type(message_name)
 
         if msg_type == MsgType.ERROR and payload.get("code") == "TIMEOUT":
@@ -137,41 +108,60 @@ class ResourceTradingPeerAdapter:
 
 
 class Draft:
-    def __init__(self, node: Node, public_log, seed_result: SeedResult, resource_trading, game_logic):
+
+    def __init__(
+        self,
+        node: Node,
+        public_log,
+        seed_result: SeedResult,
+        resource_trading,
+        game_logic
+    ):
         self.peer = node
         self.public_log = public_log
         self.resource_trading = resource_trading
         self.game_logic = game_logic
         self.seed_result = seed_result
 
-        #seating
-        self.seat_order = list(seed_result.ring) #contains the peer id
-        self.seat_of = dict(seed_result.seat_of) #returns a map of who is on what seat
+        # Seating
+        self.seat_order = list(seed_result.ring)
+        self.seat_of = dict(seed_result.seat_of)
         self.my_seat = seed_result.my_seat
 
         if self.peer.my_id not in self.seat_of:
             raise ValueError("Peer not included in the ring")
 
-        #basically when this is first ran this is the default state, the player info
+        # Current game state
         self.age: Optional[int] = None
-        self.phase: Optional[str] = None #tracker for turn phase, for validating incoming messages
+        self.phase: Optional[str] = None
         self.current_turn = 1
         self.current_hand = []
-        self.current_selection = {"card_id": None, "action": None, "nonce": None} #to be accessed in parts like resource_trading
-        self.cost_paid = {"coins": 0, "resources_bought": []} #recent payment made, for verification
-        self.resolved_action = None #in the case that the desired action is not doable
+
+        self.current_selection = {
+            "card_id": None,
+            "action": None,
+            "nonce": None
+        }
+
+        self.cost_paid = {
+            "coins": 0,
+            "resources_bought": []
+        }
+
+        self.resolved_action = None
         self.stage_index = None
         self.voluntary_disclosure = None
 
-        #information that needs to be known that is not in the public_log
-        self.commits = {} #records both your and other peers commits
-        self.reveals = {} #records both your and other peers' reveals
+        # Information not stored in PublicLog
+        self.commits = {}
+        self.reveals = {}
         self.announcements = {}
+
         self.incoming_hand = None
         self.expected_hand_sender = None
-        self.condition = threading.Condition() #keeps every other module of the program in sync
 
-        #this next part maps UDP messages to a function that processes them
+        self.condition = threading.Condition()
+
         self.handlers = {
             MsgType.CARD_COMMIT: self.handle_card_commit,
             MsgType.CARD_REVEAL: self.handle_card_reveal,
@@ -181,17 +171,16 @@ class Draft:
 
         self.running = False
         self.dispatch_thread = None
-        self.deferred_messages = [] #for messages that belong to another module or phase
-        self.processed_announcements = set() #prevents the same announcement from being applied twice
-        self.pending_messages = defaultdict(list)
-        self.dispatch_lock = threading.Lock() #prevents two threads from reading or modifying at the same time
 
-        # Track which local actions have already changed local state.
-        # ResourceTrading modifies the local state for BUILD and its
-        # fallback DISCARD, so GameLogic must not apply those twice.
+        self.deferred_messages = []
+        self.processed_announcements = set()
+        self.pending_messages = defaultdict(list)
+
+        self.dispatch_lock = threading.Lock()
+
         self.local_action_applied = False
 
-        #DISCONNECT PORTION
+        # Disconnect management
         self.disconnect = DisconnectManager(node).attach()
         self.disconnect.set_ring(seed_result.seat_of)
         self.disconnect.add_disconnect_listener(self.on_peer_disconnected)
@@ -202,16 +191,15 @@ class Draft:
 
     @property
     def current_nonce(self):
-        """
-        Compatibility property used by ResourceTrading's fallback logic.
-
-        The nonce is stored as raw bytes internally.
-        """
         return self.current_selection["nonce"]
 
-    #FOR VERBOSE
+    # Verbose logging
     def log(self, message):
-        verbose.info("DRAFT",f"Age {self.age}, Turn {self.current_turn}, "f"Phase {self.phase}: {message}")
+        verbose.info(
+            "DRAFT",
+            f"Age {self.age}, Turn {self.current_turn}, "
+            f"Phase {self.phase}: {message}"
+        )
 
     def on_peer_disconnected(self, record):
         with self.condition:
@@ -220,13 +208,12 @@ class Draft:
         with self.resource_peer.offer_condition:
             self.resource_peer.offer_condition.notify_all()
 
-        verbose.warn("DRAFT",f"Peer {record.peer_id} disconnected: {record.reason}.")
+        verbose.warn(
+            "DRAFT",
+            f"Peer {record.peer_id} disconnected: {record.reason}."
+        )
 
     def validate_payload(self, msg_type: MsgType, payload: dict) -> dict:
-        """
-        Validates and canonicalizes an outgoing payload using the
-        message serialization module.
-        """
         try:
             return normalize_payload(msg_type, payload)
         except Exception as exc:
@@ -235,16 +222,14 @@ class Draft:
             ) from exc
 
     def broadcast_message(self, msg_type: MsgType, payload: dict):
-        #Validates a payload before broadcasting
         normalized = self.validate_payload(msg_type, payload)
         return self.peer.broadcast(msg_type, normalized)
 
-    #DISPATCHES
     def send_message(self, peer_id: int, msg_type: MsgType, payload: dict) -> bool:
-        #Validates a payload before sending it to one peer.
         normalized = self.validate_payload(msg_type, payload)
         return self.peer.send(peer_id, msg_type, normalized)
 
+    # Dispatcher
     def dispatch_messages(self):
         message_phases = {
             MsgType.CARD_COMMIT: "COMMIT",
@@ -276,16 +261,28 @@ class Draft:
                     incoming.payload
                 )
             except (ValueError, TypeError) as exc:
-                verbose.warn("DRAFT",f"Rejected malformed message: {exc}")
+                verbose.warn("DRAFT", f"Rejected malformed message: {exc}")
                 continue
 
             if incoming.msg_type not in message_phases:
-                self.route_non_draft_message(incoming.peer_id,incoming.msg_type,payload)
+                self.route_non_draft_message(
+                    incoming.peer_id,
+                    incoming.msg_type,
+                    payload
+                )
                 continue
 
             required_phase = message_phases[incoming.msg_type]
-            message_position = (payload["age"], payload["turn"])
-            current_position = (self.age, self.current_turn)
+
+            message_position = (
+                payload["age"],
+                payload["turn"]
+            )
+
+            current_position = (
+                self.age,
+                self.current_turn
+            )
 
             if self.age is None:
                 self.queue_pending_message(
@@ -330,12 +327,6 @@ class Draft:
                 )
 
     def route_non_draft_message(self, sender_id, msg_type, payload):
-        """
-        Routes messages owned by ResourceTrading.
-
-        ResourceTrading uses seat numbers, so sender peer IDs are
-        converted before invoking its handlers.
-        """
         sender_seat = self.seat_of.get(sender_id)
 
         if sender_seat is None:
@@ -362,7 +353,6 @@ class Draft:
             )
             return
 
-        # Other messages may belong to GameSession or another phase.
         with self.dispatch_lock:
             self.deferred_messages.append(
                 Incoming(sender_id, msg_type, payload, None, None)
@@ -409,6 +399,7 @@ class Draft:
             return
 
         self.running = True
+
         self.dispatch_thread = threading.Thread(
             target=self.dispatch_messages,
             daemon=True
@@ -427,6 +418,7 @@ class Draft:
     def reset_turn_state(self):
         with self.condition:
             self.phase = None
+
             self.current_selection = {
                 "card_id": None,
                 "action": None,
@@ -439,6 +431,7 @@ class Draft:
 
             self.incoming_hand = None
             self.expected_hand_sender = None
+
             self.cost_paid = {
                 "coins": 0,
                 "resources_bought": []
@@ -450,7 +443,6 @@ class Draft:
             self.local_action_applied = False
 
     def run_current_age(self, age, dealt_hand=None):
-        #because you get dealt with a new hand every age
         if age not in (1, 2, 3):
             raise DraftError(f"Invalid Age: {age}")
 
@@ -494,15 +486,13 @@ class Draft:
     def run_turn(self):
         self.reset_turn_state()
 
-        self.log(
-            f"Starting turn with {len(self.current_hand)} cards."
-        )
+        self.log(f"Starting turn with {len(self.current_hand)} cards.")
 
         self.phase = "COMMIT"
         self.process_pending_messages()
         self.run_commit_phase()
 
-        #BARRIER
+        # Commit barrier
         self.wait_for_commits()
 
         expected_reveals = (
@@ -513,12 +503,8 @@ class Draft:
         self.process_pending_messages()
         self.run_reveal_phase()
 
-        #BARRIER
-        if not self.wait_for_reveals(expected_reveals):
-            raise DraftError(
-                f"Timed out waiting for CARD_REVEAL messages "
-                f"during Age {self.age}, turn {self.current_turn}."
-            )
+        # Reveal barrier
+        self.wait_for_reveals(expected_reveals)
 
         self.phase = "RESOLVE"
         self.resolve_action()
@@ -527,18 +513,22 @@ class Draft:
         self.process_pending_messages()
         self.announce_action()
 
-        #BARRIER
-        if not self.wait_for_announcements():
+        # Announcement barrier
+        self.wait_for_announcements()
+
+        # Set the expected sender BEFORE processing pending hand passes.
+        self.expected_hand_sender = self.get_incoming_neighbour()
+
+        if self.expected_hand_sender is None:
             raise DraftError(
-                f"Timed out waiting for ACTION_ANNOUNCE messages "
-                f"during Age {self.age}, turn {self.current_turn}."
+                "Cannot determine incoming neighbour for hand passing."
             )
 
         self.phase = "PASS"
         self.process_pending_messages()
         self.hand_pass()
 
-    #COMMIT PHASE
+    # Commit phase
     def run_commit_phase(self):
         selected_card, action = self.game_logic.choose_action(
             self.current_hand.copy(),
@@ -556,20 +546,8 @@ class Draft:
         if action not in ("BUILD", "WONDER_STAGE", "DISCARD"):
             raise DraftError(f"Invalid action: {action!r}")
 
-        if action == "BUILD":
-            if not hasattr(self.game_logic, "can_build"):
-                raise NotImplementedError(
-                    "GameLogic must implement can_build(seat, card_id)."
-                )
-
-            if not self.game_logic.can_build(
-                self.my_seat,
-                selected_card
-            ):
-                raise DraftError(
-                    f"Cannot commit BUILD for {selected_card!r}: "
-                    "GameLogic reports that it is not affordable."
-                )
+        # GameLogic.choose_action() is responsible for selecting
+        # an action that is valid for the current game state.
 
         nonce = secrets.token_bytes(32)
 
@@ -585,7 +563,6 @@ class Draft:
             nonce
         )
 
-        #Store the local commit before broadcasting.
         self.commits[self.peer.my_id] = commitment
 
         self.broadcast_message(
@@ -626,51 +603,49 @@ class Draft:
         )
 
     def wait_for_commits(self):
-        expected = set(self.peer.live)
         deadline = time.monotonic() + const.T_TURN_TIMEOUT
 
-        with self.condition:
-            while True:
-                current_expected = expected.intersection(
-                    self.peer.live
+        while True:
+            self.process_pending_messages()
+
+            expected = set(self.peer.live)
+            received = set(self.commits.keys()) - {self.peer.my_id}
+
+            if expected.issubset(received):
+                self.disconnect.barrier_result(
+                    "CARD_COMMIT",
+                    expected,
+                    received
+                )
+                return
+
+            remaining = deadline - time.monotonic()
+
+            if remaining <= 0:
+                self.disconnect.barrier_result(
+                    "CARD_COMMIT",
+                    expected,
+                    received
                 )
 
-                received = set(self.commits.keys()) - {
-                    self.peer.my_id
-                }
+                expected = set(self.peer.live)
+                received = set(self.commits.keys()) - {self.peer.my_id}
 
-                if current_expected.issubset(received):
-                    break
+                missing = expected - received
 
-                remaining = deadline - time.monotonic()
+                if missing:
+                    raise DraftError(
+                        f"Missing CARD_COMMIT from active peers: {missing}. "
+                        "The current protocol does not define a safe way "
+                        "to resolve a peer's turn without its commitment."
+                    )
 
-                if remaining <= 0:
-                    break
+                return
 
-                self.condition.wait(timeout=remaining)
+            with self.condition:
+                self.condition.wait(timeout=min(remaining, 0.1))
 
-        received = set(self.commits.keys()) - {
-            self.peer.my_id
-        }
-
-        #DisconnectManager owns the CARD_COMMIT barrier decision.
-        self.disconnect.barrier_result(
-            "CARD_COMMIT",
-            expected,
-            received
-        )
-
-        missing = expected.intersection(self.peer.live) - received
-
-        if missing:
-            verbose.warn(
-                "DRAFT",
-                f"Peers {sorted(missing)} did not send CARD_COMMIT messages in time."
-            )
-
-        return missing
-
-    #REVEAL PHASE
+    # Reveal phase
     def run_reveal_phase(self):
         reveal = {
             "age": self.age,
@@ -694,10 +669,20 @@ class Draft:
         )
 
     def wait_for_reveals(self, expected_peers):
-        deadline = time.monotonic() + const.T_TURN_TIMEOUT
+        """
+        Wait until every expected peer has revealed or has been
+        disconnected by the reliability/disconnection layer.
 
+        Do not declare a peer disconnected merely because the
+        draft timeout expires.
+        """
         with self.condition:
             while True:
+                if self.disconnect.alive_count() < 3:
+                    raise DraftError(
+                        "Fewer than 3 players remain. The game must abort."
+                    )
+
                 expected = expected_peers.intersection(
                     self.peer.live
                 )
@@ -709,14 +694,9 @@ class Draft:
                 if expected.issubset(received):
                     return True
 
-                remaining = deadline - time.monotonic()
+                self.condition.wait(timeout=0.1)
 
-                if remaining <= 0:
-                    return False
-
-                self.condition.wait(timeout=remaining)
-
-    #RESOLVE
+    # Resolve
     def resolve_action(self):
         self.log(
             f"Resolving action: {self.current_selection['action']}."
@@ -731,12 +711,14 @@ class Draft:
             payment = self.resource_trading.run(card, self)
 
             if payment is None:
-                #ResourceTrading already performed the fallback discard.
+                # ResourceTrading already performed the fallback discard.
                 self.resolved_action = "DISCARD"
+
                 self.cost_paid = {
                     "coins": 0,
                     "resources_bought": []
                 }
+
                 self.local_action_applied = True
 
             else:
@@ -775,8 +757,7 @@ class Draft:
             self.local_action_applied = True
             self.current_hand.remove(card)
 
-        #The sixth turn has one remaining card which is discarded
-        #face-down. It is not the selected card and is not revealed.
+        # Sixth turn: discard the remaining card face-down.
         if self.current_turn == 6:
             if len(self.current_hand) != 1:
                 raise DraftError(
@@ -797,7 +778,6 @@ class Draft:
 
     @staticmethod
     def validate_cost_paid(payment):
-        """Validates ResourceTrading's returned cost_paid dictionary."""
         if not isinstance(payment, dict):
             raise DraftError(
                 "ResourceTrading must return a dictionary or None."
@@ -814,9 +794,7 @@ class Draft:
             raise DraftError("Invalid coins value from ResourceTrading.")
 
         if not isinstance(resources_bought, list):
-            raise DraftError(
-                "resources_bought must be a list."
-            )
+            raise DraftError("resources_bought must be a list.")
 
         for purchase in resources_bought:
             if not isinstance(purchase, dict):
@@ -844,7 +822,7 @@ class Draft:
             "resources_bought": resources_bought,
         }
 
-    #ANNOUNCE
+    # Announce
     def announce_action(self):
         action = self.resolved_action
 
@@ -864,7 +842,6 @@ class Draft:
         elif action == "DISCARD":
             pass
 
-        #Store the local announcement before broadcasting.
         self.announcements[self.peer.my_id] = dict(announcement)
 
         self.broadcast_message(
@@ -886,7 +863,6 @@ class Draft:
         )
 
     def process_action_announcement(self, sender_id, payload, local=False):
-        #handles both appending to the public log and updating game state
         if (
             payload.get("age") != self.age
             or payload.get("turn") != self.current_turn
@@ -917,11 +893,21 @@ class Draft:
         return True
 
     def wait_for_announcements(self):
+        """
+        Wait for announcements from active peers.
+
+        If a peer's announcement cannot be delivered, the reliability
+        layer must exhaust retransmissions and disconnect that peer.
+        """
         expected = set(self.peer.live)
-        deadline = time.monotonic() + const.T_TURN_TIMEOUT
 
         with self.condition:
             while True:
+                if self.disconnect.alive_count() < 3:
+                    raise DraftError(
+                        "Fewer than 3 players remain. The game must abort."
+                    )
+
                 current_expected = expected.intersection(
                     self.peer.live
                 )
@@ -934,28 +920,16 @@ class Draft:
                 if current_expected.issubset(received):
                     return True
 
-                remaining = deadline - time.monotonic()
+                self.condition.wait(timeout=0.1)
 
-                if remaining <= 0:
-                    missing = current_expected - received
-
-                    verbose.warn(
-                        "DRAFT",
-                        f"Missing ACTION_ANNOUNCE from {sorted(missing)}"
-                    )
-
-                    return False
-
-                self.condition.wait(timeout=remaining)
-
-    #HAND PASS
+    # Hand pass
     def hand_pass(self):
         outgoing_id = self.get_outgoing_neighbour()
         incoming_id = self.get_incoming_neighbour()
 
         if outgoing_id is None or incoming_id is None:
             raise DraftError(
-                "Cannot determine active neighbours for hand passing"
+                "Cannot determine active neighbours for hand passing."
             )
 
         if self.current_turn == 6:
@@ -963,6 +937,7 @@ class Draft:
                 raise DraftError(
                     "The sixth-turn hand pass must contain zero cards."
                 )
+
         elif len(self.current_hand) != 7 - self.current_turn:
             raise DraftError(
                 f"Invalid outgoing hand size: {len(self.current_hand)}."
@@ -979,6 +954,7 @@ class Draft:
             payload
         )
 
+        # Set this before sending or processing pending messages.
         self.expected_hand_sender = incoming_id
 
         sent = self.peer.send(
@@ -988,9 +964,29 @@ class Draft:
         )
 
         if not sent:
-            raise DraftError(
-                f"Could not send hand pass to peer {outgoing_id}"
+            if outgoing_id in self.peer.live:
+                raise DraftError(
+                    f"Could not send hand pass to peer {outgoing_id}."
+                )
+
+            # The outgoing peer disconnected. Recalculate the neighbor.
+            outgoing_id = self.get_outgoing_neighbour()
+
+            if outgoing_id is None:
+                raise DraftError(
+                    "No active outgoing neighbor remains."
+                )
+
+            sent = self.peer.send(
+                outgoing_id,
+                MsgType.HAND_PASS,
+                payload
             )
+
+            if not sent:
+                raise DraftError(
+                    f"Could not send hand pass to peer {outgoing_id}."
+                )
 
         self.current_hand = self.wait_incoming_hand(incoming_id)
 
@@ -1020,6 +1016,8 @@ class Draft:
         else:
             raise ValueError("Invalid Direction")
 
+        # Always search the original Ring.
+        # Disconnected peers are skipped, not removed from the Ring.
         current_index = self.seat_order.index(self.peer.my_id)
         total_peers = len(self.seat_order)
 
@@ -1051,34 +1049,46 @@ class Draft:
         return None
 
     def wait_incoming_hand(self, incoming_id):
-        deadline = time.monotonic() + const.T_TURN_TIMEOUT
+        """
+        Wait for the hand from the current incoming neighbor.
 
+        If that neighbor disconnects, recalculate the incoming neighbor
+        using the original Ring and continue waiting.
+        """
         with self.condition:
-            while (
-                self.incoming_hand is None
-                and incoming_id in self.peer.live
-            ):
-                remaining = deadline - time.monotonic()
+            while True:
+                if self.disconnect.alive_count() < 3:
+                    raise DraftError(
+                        "Fewer than 3 players remain. The game must abort."
+                    )
 
-                if remaining <= 0:
-                    break
+                if self.incoming_hand is not None:
+                    self.log(
+                        f"Received hand containing "
+                        f"{len(self.incoming_hand)} cards."
+                    )
 
-                self.condition.wait(timeout=remaining)
+                    return list(self.incoming_hand)
 
-            if self.incoming_hand is None:
-                raise DraftError(
-                    f"Timed out waiting for hand from peer {incoming_id}."
-                )
+                current_incoming = self.get_incoming_neighbour()
 
-            self.log(
-                f"Received hand containing {len(self.incoming_hand)} cards."
-            )
+                if current_incoming is None:
+                    raise DraftError(
+                        "No active incoming neighbor remains."
+                    )
 
-            return list(self.incoming_hand)
+                if current_incoming != self.expected_hand_sender:
+                    self.expected_hand_sender = current_incoming
 
-    #HANDLERS
+                    self.log(
+                        f"Incoming neighbor changed to peer "
+                        f"{current_incoming}."
+                    )
+
+                self.condition.wait(timeout=0.1)
+
+    # Message handlers
     def handle_card_commit(self, sender_id, payload):
-        #this is a security check
         if (
             payload["age"] != self.age
             or payload["turn"] != self.current_turn
@@ -1237,7 +1247,6 @@ class Draft:
             payload["age"] != self.age
             or payload["turn"] != self.current_turn
             or self.phase != "PASS"
-            or sender_id != self.expected_hand_sender
             or sender_id != self.get_incoming_neighbour()
         ):
             return
@@ -1257,7 +1266,7 @@ class Draft:
             self.incoming_hand = list(cards)
             self.condition.notify_all()
 
-    #SHUTDOWN
+    # Shutdown
     def stop(self):
         self.stop_dispatcher()
         self.disconnect.stop()
