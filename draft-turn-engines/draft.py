@@ -1,8 +1,9 @@
+
 import time
 import threading
 import hashlib
 import secrets
-from common.protocol import MsgType
+from common.protocol import MsgType, Timing
 import hmac
 from typing import Optional
 from common.node import Node, Incoming
@@ -540,7 +541,7 @@ class Draft:
         )
 
     def wait_for_commits(self):
-        deadline = time.monotonic() + const.T_TURN_TIMEOUT
+        deadline = time.monotonic() + Timing.t_turn_timeout
 
         while True:
             self.process_pending_messages()
@@ -668,18 +669,31 @@ class Draft:
             result = self.game_logic.build_next_wonder_stage(
                 self.my_seat,
                 card,
-                self.resource_trading
+                self.resource_trading,
+                self
             )
 
-            if not isinstance(result, tuple) or len(result) != 2:
-                raise DraftError(
-                    "GameLogic.build_next_wonder_stage() must return "
-                    "(stage_index, cost_paid)."
-                )
+            if result is None:
+                # ResourceTrading already performed the fallback discard.
+                self.resolved_action = "DISCARD"
 
-            self.stage_index, payment = result
-            self.cost_paid = self.validate_cost_paid(payment)
-            self.local_action_applied = True
+                self.cost_paid = {
+                    "coins": 0,
+                    "resources_bought": []
+                }
+
+                self.local_action_applied = True
+
+            else:
+                if not isinstance(result, tuple) or len(result) != 2:
+                    raise DraftError(
+                        "GameLogic.build_next_wonder_stage() must return "
+                        "(stage_index, cost_paid)."
+                    )
+
+                self.stage_index, payment = result
+                self.cost_paid = self.validate_cost_paid(payment)
+                self.local_action_applied = True
 
             self.current_hand.remove(card)
 
