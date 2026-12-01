@@ -73,7 +73,8 @@ class Node:
                                       on_failed=self._channel_failed) for pid in self.peer_ids}
         self.live = set(self.peer_ids)                       
         self.failed_channels: set = set()                    
-        self.inbox: "queue.Queue[Incoming]" = queue.Queue()  
+        self.inbox: "queue.Queue[Incoming]" = queue.Queue()
+        self._subscribers: dict = {}  
         self._cond = threading.Condition()
         self._hello_acked: set = set()
         self._hello_sent: set = set()
@@ -130,6 +131,23 @@ class Node:
 
     def ping(self, peer_id: int) -> bool:
         return self.send_message(peer_id, Ping(sent_at_ms=time.monotonic_ns() // 1_000_000))
+
+    def subscribe(self, msg_types, handler: Callable[["Incoming"], bool]) -> None:
+        """Route incoming messages of these types to `handler` BEFORE they reach the inbox.
+        The handler returns True if it consumed the message (it is then not queued), False to
+        let it continue to the inbox. It runs on the receive thread, so it must not block.
+        This lets control-plane modules (disconnect/error handling) work in every game phase."""
+        for t in msg_types:
+            self._subscribers.setdefault(MsgType(t), []).append(handler)
+
+    def _consumed_by_subscriber(self, inc: "Incoming") -> bool:
+        for handler in self._subscribers.get(inc.msg_type, ()):
+            try:
+                if handler(inc):
+                    return True
+            except Exception as exc:                          # a buggy subscriber must not kill the receive loop
+                verbose.info(f"subscriber for {inc.msg_type.name} raised {exc!r}")
+        return False
 
     def mark_disconnected(self, peer_id: int) -> None:
         self.live.discard(peer_id)
@@ -219,7 +237,9 @@ class Node:
                 self._hello_acked.add(pid)
                 self._cond.notify_all()
         else:
-            self.inbox.put(Incoming(pid, MsgType(t), body, pkt, msg))
+            inc = Incoming(pid, MsgType(t), body, pkt, msg)
+            if not self._consumed_by_subscriber(inc):
+                self.inbox.put(inc)
 
     def _malformed(self, pid: int, reason: str) -> None:
         verbose.info(f"MALFORMED payload from peer {pid}: {reason}")
