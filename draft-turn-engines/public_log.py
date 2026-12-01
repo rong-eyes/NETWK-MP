@@ -1,5 +1,5 @@
 import threading
-from protocol import MsgType
+from common.protocol import MsgType
 from randomness_ceremony.seed import SeedResult
 
 from dataclasses import dataclass
