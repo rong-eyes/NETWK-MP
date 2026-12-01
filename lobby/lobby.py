@@ -9,15 +9,10 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 import verbose
+from message.messages import (LobbyLeave, LobbyPresence, LobbyStartAck, LobbyStartVote, Message, PayloadError, from_packet, to_packet)
 from node import open_lobby_socket
 from protocol import (LOBBY_PORT, LOBBY_SENTINEL, LOBBY_TYPES, MAX_PLAYERS, MIN_PLAYERS, MalformedPacket,
                       MsgType, Packet, PeerInfo, Timing, decode, encode, lobby_id_from_room)
-
-_HEX = set("0123456789abcdef")
-
-
-def _is_hex(value, length: int) -> bool:
-    return isinstance(value, str) and len(value) == length and set(value) <= _HEX
 
 
 def participants_hash(ids) -> str:
@@ -98,12 +93,12 @@ class Lobby:
                 self.sock.close()
 
     def _give_up(self, reason: str) -> None:
-        self._send(MsgType.LOBBY_LEAVE, {"lobby_peer_id": self.my_id})
+        self._send(LobbyLeave(lobby_peer_id=self.my_id))
         self._status(f"left the lobby: {reason}")
         return None
 
-    def _send(self, msg_type: MsgType, payload: dict) -> None:
-        pkt = Packet(msg_type, self.lobby_id, LOBBY_SENTINEL, 0, 0, 0, payload)
+    def _send(self, msg: Message) -> None:
+        pkt = to_packet(msg, self.lobby_id, LOBBY_SENTINEL)
         verbose.packet("SEND", pkt, "broadcast")
         try:
             self.sock.sendto(encode(pkt), self.bcast)
@@ -113,16 +108,16 @@ class Lobby:
     def _announce(self) -> None:
         me = self.roster[self.my_id]
         me.last_seen = time.monotonic()
-        self._send(MsgType.LOBBY_PRESENCE, {"lobby_peer_id": self.my_id, "display_name": me.display_name,
-                                            "host": me.host, "port": me.port})
+        self._send(LobbyPresence(lobby_peer_id=self.my_id, display_name=me.display_name,
+                                 host=me.host, port=me.port))
 
     def _send_vote(self, ids: list, h: str, now: float) -> None:
         self._proposal = (h, now)
         self.acks.setdefault(h, {})[self.my_id] = now    
-        self._send(MsgType.LOBBY_START_VOTE, {"participants": ids})
+        self._send(LobbyStartVote(participants=ids))
 
     def _send_ack(self, h: str) -> None:
-        self._send(MsgType.LOBBY_START_ACK, {"participants_hash": h, "lobby_peer_id": self.my_id})
+        self._send(LobbyStartAck(participants_hash=h, lobby_peer_id=self.my_id))
 
     def _recv_once(self) -> None:
         try:
@@ -139,27 +134,31 @@ class Lobby:
         if pkt.session_id != self.lobby_id or pkt.msg_type not in LOBBY_TYPES or pkt.sender != LOBBY_SENTINEL:
             return                                       
         verbose.packet("RECV", pkt, f"{addr[0]}")
-        now, body = time.monotonic(), pkt.payload or {}
-        if pkt.msg_type == MsgType.LOBBY_START_VOTE:
-            self._on_vote(body, now)
+        try:
+            msg = from_packet(pkt)                       # typed + validated, or PayloadError
+        except PayloadError as exc:
+            verbose.info(f"MALFORMED lobby payload from {addr[0]}: {exc}")
+            return
+        now = time.monotonic()
+        if isinstance(msg, LobbyStartVote):
+            self._on_vote(msg, now)
         elif self._frozen:
             return                                       
-        elif pkt.msg_type == MsgType.LOBBY_PRESENCE:
-            self._on_presence(body, addr, now)
-        elif pkt.msg_type == MsgType.LOBBY_LEAVE:
-            pid = body.get("lobby_peer_id")
+        elif isinstance(msg, LobbyPresence):
+            self._on_presence(msg, addr, now)
+        elif isinstance(msg, LobbyLeave):
+            pid = msg.lobby_peer_id
             if pid in self.roster and pid != self.my_id:
                 del self.roster[pid]
                 self._roster_changed(now)
-        elif pkt.msg_type == MsgType.LOBBY_START_ACK:
-            self._on_ack(body, addr, now)
+        elif isinstance(msg, LobbyStartAck):
+            self._on_ack(msg, addr, now)
 
-    def _on_presence(self, body: dict, addr: tuple, now: float) -> None:
-        pid, name, host, port = (body.get(k) for k in ("lobby_peer_id", "display_name", "host", "port"))
-        if (not _is_hex(pid, 32) or pid == self.my_id or not isinstance(name, str)
-                or not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536):
+    def _on_presence(self, msg: LobbyPresence, addr: tuple, now: float) -> None:
+        pid, name, host, port = msg.lobby_peer_id, msg.display_name, msg.host, msg.port
+        if pid == self.my_id:
             return
-        if not isinstance(host, str) or host in ("", "0.0.0.0"):
+        if host in ("", "0.0.0.0"):
             host = addr[0]
         entry = self.roster.get(pid)
         if entry is None:
@@ -168,19 +167,17 @@ class Lobby:
         else:
             entry.display_name, entry.host, entry.port, entry.last_seen = name, host, port, now
 
-    def _on_vote(self, body: dict, now: float) -> None:
-        parts = body.get("participants")
-        if not isinstance(parts, list) or sorted(parts) != sorted(self.roster):
+    def _on_vote(self, msg: LobbyStartVote, now: float) -> None:
+        parts = list(msg.participants)
+        if sorted(parts) != sorted(self.roster):
             return       
         h = participants_hash(parts)
         self.acks.setdefault(h, {})[self.my_id] = now
         self._send_ack(h)                               
 
-    def _on_ack(self, body: dict, addr: tuple, now: float) -> None:
-        h, sender = body.get("participants_hash"), body.get("lobby_peer_id")
-        if not _is_hex(h, 64):
-            return
-        if not _is_hex(sender, 32):                      
+    def _on_ack(self, msg: LobbyStartAck, addr: tuple, now: float) -> None:
+        h, sender = msg.participants_hash, msg.lobby_peer_id
+        if sender is None:                               
             by_ip = [p for p, e in self.roster.items() if e.host == addr[0]]
             if len(by_ip) != 1:                          
                 verbose.info(f"cannot tell who sent LOBBY_START_ACK from {addr[0]}; ignored")
