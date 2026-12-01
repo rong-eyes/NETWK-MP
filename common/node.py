@@ -146,7 +146,7 @@ class Node:
                 if handler(inc):
                     return True
             except Exception as exc:                          # a buggy subscriber must not kill the receive loop
-                verbose.info(f"subscriber for {inc.msg_type.name} raised {exc!r}")
+                verbose.info("SUBSCRIBER", f"subscriber for {inc.msg_type.name} raised {exc!r}")
         return False
 
     def mark_disconnected(self, peer_id: int) -> None:
@@ -164,11 +164,11 @@ class Node:
         try:
             self.sock.sendto(encode(pkt), (info.host, info.port))
         except OSError as exc:      
-            verbose.info(f"sendto peer {peer_id} failed: {exc}")
+            verbose.info("SEND", f"sendto peer {peer_id} failed: {exc}")
 
     def _channel_failed(self, peer_id: int) -> None:
         self.failed_channels.add(peer_id)
-        verbose.info(f"channel to peer {peer_id} FAILED after {self.t.retry_max} timeouts")
+        verbose.info("CHANNEL", f"channel to peer {peer_id} FAILED after {self.t.retry_max} timeouts")
         if self.on_channel_failed:
             self.on_channel_failed(peer_id)
 
@@ -198,7 +198,7 @@ class Node:
         try:
             pkt = decode(data)
         except MalformedPacket as exc:
-            verbose.info(f"MALFORMED datagram from {addr[0]}:{addr[1]}: {exc}")
+            verbose.info("MALFORMED", f"MALFORMED datagram from {addr[0]}:{addr[1]}: {exc}")
             if self.on_malformed:
                 self.on_malformed(addr, str(exc))
             return
@@ -206,9 +206,9 @@ class Node:
             return                  
         ch = self.channels.get(pkt.sender)
         if ch is None or pkt.sender not in self.live:
-            verbose.info(f"ignoring datagram from unknown/disconnected peer id {pkt.sender}")
+            verbose.info("PEER", f"ignoring datagram from unknown/disconnected peer id {pkt.sender}")
             return
-        verbose.packet("RECV", pkt, f"peer {pkt.sender}")
+        verbose.packet("RECV", f"peer {pkt.sender}", pkt.msg_type, pkt.seq, f"ack={pkt.ack}")
         for p in ch.on_packet(pkt):
             self._dispatch(pkt.sender, p)
 
@@ -242,7 +242,7 @@ class Node:
                 self.inbox.put(inc)
 
     def _malformed(self, pid: int, reason: str) -> None:
-        verbose.info(f"MALFORMED payload from peer {pid}: {reason}")
+        verbose.info("MALFORMED",f"MALFORMED payload from peer {pid}: {reason}")
         if self.on_malformed:
             self.on_malformed((self.manifest[pid].host, self.manifest[pid].port), reason)
 
