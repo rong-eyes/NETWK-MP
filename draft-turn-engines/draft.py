@@ -137,12 +137,11 @@ class ResourceTradingPeerAdapter:
 
 
 class Draft:
-    def __init__(self, node: Node, public_log, seed_result: SeedResult, resource_trading, game_logic, game_session):
+    def __init__(self, node: Node, public_log, seed_result: SeedResult, resource_trading, game_logic):
         self.peer = node
         self.public_log = public_log
         self.resource_trading = resource_trading
         self.game_logic = game_logic
-        self.game_session = game_session
         self.seed_result = seed_result
 
         #seating
@@ -541,7 +540,7 @@ class Draft:
 
     #COMMIT PHASE
     def run_commit_phase(self):
-        selected_card, action = self.game_session.choose_action(
+        selected_card, action = self.game_logic.choose_action(
             self.current_hand.copy(),
             self.current_turn
         )
@@ -766,7 +765,7 @@ class Draft:
             self.current_hand.remove(card)
 
         elif action == "DISCARD":
-            self.game_session.discard(card)
+            self.game_logic.discard(card)
 
             self.cost_paid = {
                 "coins": 0,
@@ -787,13 +786,13 @@ class Draft:
 
             hidden_card = self.current_hand[0]
 
-            if not hasattr(self.game_session, "discard_hidden"):
+            if not hasattr(self.game_logic, "discard_hidden"):
                 raise NotImplementedError(
-                    "GameSession must implement discard_hidden(card_id) "
+                    "GameLogic must implement discard_hidden(card_id) "
                     "for the sixth-turn face-down discard."
                 )
 
-            self.game_session.discard_hidden(hidden_card)
+            self.game_logic.discard_hidden(hidden_card)
             self.current_hand.clear()
 
     @staticmethod
