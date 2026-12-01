@@ -1,4 +1,4 @@
-# Group # CSNETWK MP 7WD
+# CSNETWK MP 7WD
 
 **Build & Run**
 
