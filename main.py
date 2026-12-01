@@ -8,7 +8,7 @@ import threading
 import time
 
 import common.constants as const
-import verbose.verbose
+from verbose import verbose
 from draft_turn_engines.draft import Draft, DraftError
 from lobby.lobby import Lobby
 from common.node import Node, local_ip, open_game_socket
@@ -20,22 +20,19 @@ ROMAN = {1: "I", 2: "II", 3: "III"}
 ACTIONS = {"b": "BUILD", "build": "BUILD", "w": "WONDER_STAGE", "wonder": "WONDER_STAGE",
            "d": "DISCARD", "discard": "DISCARD"}
 
-
 class UserQuit(Exception):
     """Raised on the main thread when the player types /quit."""
-
-
 
 def build_game_objects(node, seed_result, args, chooser):
     """Create the public log, game logic and resource trading. Adjust constructors to your files."""
     from game_logic import GameLogic        
-    from publiclog import PublicLog
-    from trading import ResourceTrading
+    from draft_turn_engines.public_log import PublicLog
+    from resource_trading.trading import ResourceTrading
 
-    public_log = PublicLog()
+    public_log = PublicLog(seed_result=seed_result, card_db=args.cards, wonders=args.wonders)
     game_logic = GameLogic(my_seat=seed_result.my_seat, seed_result=seed_result, public_log=public_log,
                            chooser=chooser, cards_path=args.cards, wonders_path=args.wonders)
-    trading = ResourceTrading(game_logic=game_logic, public_log=public_log)
+    trading = ResourceTrading(peer=node, public_log=public_log, game_logic=game_logic)
     return public_log, game_logic, trading
 
 class ConsoleIO:
@@ -478,8 +475,8 @@ def parse_args():
     p.add_argument("--turn-timeout", type=float, default=8.0,
                    help="T_TURN_TIMEOUT seconds; use the SAME value on every peer, raise it for human play")
     p.add_argument("--lobby-timeout", type=float, default=120.0, help="T_LOBBY_TIMEOUT seconds")
-    p.add_argument("--cards", default="cards.json")
-    p.add_argument("--wonders", default="wonders.json")
+    p.add_argument("--cards", default="randomness_ceremony/cards.json")
+    p.add_argument("--wonders", default="randomness_ceremony/wonders.json")
     p.add_argument("--side-a", action="store_true", help="always use Side A of every Wonder board")
     p.add_argument("--auto", action="store_true", help="bot mode: no prompts, picks cards automatically")
     p.add_argument("--drop-rate", type=float, default=0.0, help="simulate inbound packet loss (0..1) to test the ARQ layer")
