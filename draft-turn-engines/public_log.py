@@ -36,13 +36,17 @@ class PublicLog:
         self.wonder_states = {}
 
         for seat, peer_id in enumerate(seed_result.ring):
-            wonder_id, side = seed_result.wonders[peer_id]
+            wonder_id, side = seed_result.wonders[seat]
             self.wonder_states[seat] = WonderState(id=wonder_id, side=side)
 
     def _resolve_seat(self, peer_or_seat) -> int:
-        if isinstance(peer_or_seat, int):
+        if peer_or_seat in self.peer_to_seat:
+            return self.peer_to_seat[peer_or_seat]
+
+        if peer_or_seat in self.seat_to_peer:
             return peer_or_seat
-        return self.peer_to_seat[peer_or_seat]
+
+        raise ValueError(f"Unknown peer ID or seat: {peer_or_seat}")
 
     def get_tableau(self, seat):
         with self.lock:
