@@ -40,6 +40,29 @@ def load_card_db(path: str) -> CardDB:
     with open(path, encoding="utf-8") as fh:
         return {c["name"]: CardInfo(**{k: v for k, v in c.items() if k in wanted}) for c in json.load(fh)}
 
+
+def card_db_from_raw(raw: dict) -> CardDB:
+    """game.card_db (raw JSON dicts) -> CardInfo objects."""
+    wanted = {f.name for f in fields(CardInfo)}
+    return {n: CardInfo(**{k: v for k, v in c.items() if k in wanted}) for n, c in raw.items()}
+
+
+def seat_views_from_game(game) -> dict:
+    """PlayerView -> SeatView. Lists are shared, so military_tokens persist across Ages."""
+    out = {}
+    for pv in game.views:
+        side = game.wonder_db[pv.wonder.id]["sides"][pv.wonder.side]
+        by_no = {int(s["stage"]): s for s in side.get("stages", [])}
+        stages = [BoardStage(vp=int(by_no[n].get("vp", 0)),
+                             shields=int(by_no[n].get("shields", 0)),
+                             wild_science=int(by_no[n].get("wild_science", 0)))
+                  for n in pv.wonder_stages]
+        out[pv.seat] = SeatView(seat=pv.seat, built=pv.built, stages=stages,
+                                stage_ages=pv.stage_ages, coins=pv.coins,
+                                military_tokens=pv.military_tokens)
+    return out
+
+
 def neighbours(ring: list, seat: int) -> tuple:
     i, k = ring.index(seat), len(ring)
     return ring[(i - 1) % k], ring[(i + 1) % k]
