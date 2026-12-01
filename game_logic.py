@@ -72,15 +72,7 @@ class PlayerView:
 
 
 class GameLogic:
-    def __init__(
-        self,
-        my_seat: int,
-        seed_result: Any,
-        public_log: Any,
-        chooser: Optional[Callable[..., Any]],
-        cards_path: str = "cards.json",
-        wonders_path: str = "wonders.json",
-    ):
+    def __init__( self,my_seat: int, seed_result: Any, public_log: Any,chooser: Optional[Callable[..., Any]], cards_path: str = "cards.json",wonders_path: str = "wonders.json"):
         self.my_seat = int(my_seat)
         self.seed_result = seed_result
         self.public_log = public_log
@@ -129,7 +121,7 @@ class GameLogic:
                 raise ValueError("Every card entry must be an object with a name.")
             name = str(card["name"])
             if name in result:
-                raise ValueError(f"Duplicate card name in cards.json: {name}")
+                result[name] = card
             result[name] = card
         return result
 
@@ -151,10 +143,13 @@ class GameLogic:
 
     def _initialize_wonders(self) -> None:
         assigned = getattr(self.seed_result, "wonders", {})
-        ring = list(getattr(self.seed_result, "ring", []))
 
-        for seat, peer_id in enumerate(ring):
-            assignment = assigned.get(peer_id) if isinstance(assigned, dict) else None
+        for seat in range(self.num_players):
+            if isinstance(assigned, dict):
+                assignment = assigned.get(seat)
+            else:
+                assignment = assigned[seat] if seat < len(assigned) else None
+
             if not assignment:
                 continue
 
@@ -283,13 +278,18 @@ class GameLogic:
         card = self._card(card_id)
         cost = card.get("cost", {}) or {}
         required = cost.get("resources", {}) or {}
+
+        return self.get_missing_resources_from_cost(required, seat)
+
+    def get_missing_resources_from_cost(self, cost: Dict[str, int], seat: int) -> Dict[str, int]:
         production = self._production_for(seat)
         missing: Dict[str, int] = {}
 
-        for resource, quantity in required.items():
+        for resource, quantity in (cost or {}).items():
             resource = str(resource).upper()
             quantity = int(quantity)
             available = production.get(resource, 0)
+
             if available < quantity:
                 missing[resource] = quantity - available
 
@@ -333,7 +333,11 @@ class GameLogic:
             raise GameLogicError(
                 "No chooser was supplied. Pass the ConsoleIO/auto chooser from main.py."
             )
-        return self.chooser(hand, turn)
+
+        def can_build(card):
+            return len(self.get_missing_resources(card, self.my_seat)) == 0
+
+        return self.chooser(hand, turn, can_build)
 
     # ------------------------------------------------------------------
     # Building and discarding
@@ -446,12 +450,7 @@ class GameLogic:
                 return False
         return True
 
-    def build_next_wonder_stage(
-        self,
-        seat: int,
-        card_id: str,
-        resource_trading: Any,
-    ) -> Tuple[int, Dict[str, Any]]:
+    def build_next_wonder_stage( self, seat: int, card_id: str, resource_trading: Any, draft_engine: Any) -> Optional[Tuple[int, Dict[str, Any]]]:
         """
         Build the next Wonder stage using the selected card as its construction
         card. The card is not built as a normal building.
