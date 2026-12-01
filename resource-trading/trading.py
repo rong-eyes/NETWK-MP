@@ -35,15 +35,23 @@ class ResourceTrading:
         buyer_wonder = self.public_log.get_wonder(buyer_seat)
 
         if resource in RAW_MATERIALS:
-            if direction == "LEFT" and "WEST_TRADING_POST" in buyer_tableau:
+            if direction == "LEFT" and (
+                "West Trading Post" in buyer_tableau or "WEST_TRADING_POST" in buyer_tableau
+            ):
                 return 1
-            if direction == "RIGHT" and "EAST_TRADING_POST" in buyer_tableau:
+            if direction == "RIGHT" and (
+                "East Trading Post" in buyer_tableau or "EAST_TRADING_POST" in buyer_tableau
+            ):
                 return 1
-            if buyer_wonder.id == "OLYMPIA_B" and buyer_wonder.stages_built >= 1:
+            if (
+                buyer_wonder.id in ("Olympia", "OLYMPIA_B")
+                and getattr(buyer_wonder, "side", "B") == "B"
+                and buyer_wonder.stages_built >= 1
+            ):
                 return 1
 
         if resource in MANUFACTURED_GOODS:
-            if "MARKETPLACE" in buyer_tableau:
+            if "Marketplace" in buyer_tableau or "MARKETPLACE" in buyer_tableau:
                 return 1
 
         return 2
