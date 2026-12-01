@@ -15,7 +15,7 @@
 | Peer disconnection consensus & error handling |✅ | | | |
 | Message serialisation/deserialisation (all message types) |✅ | | | |
 | Verbose mode (message logging, toggle on/off) | | |✅️| |
-| Testing & interoperability | | | |✅️|
+| Testing & interoperability |✅|✅| |✅️|
 | README / documentation / AI disclosure | | | |✅|
 
 ---
