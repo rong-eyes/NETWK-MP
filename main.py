@@ -9,7 +9,7 @@ import threading
 import time
 
 import common.constants as const
-import verbose
+import verbose.verbose as verbose
 from draft_turn_engines.draft import Draft, DraftError
 from lobby.lobby import Lobby
 from common.node import Node, local_ip, open_game_socket
