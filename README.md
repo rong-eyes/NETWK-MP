@@ -27,7 +27,7 @@ To launch a peer instance, open a terminal in the project’s root directory and
 ---
 **AI Usage**
 
-AI tools, specifically Gemini & ChatGPT, were used to understand the flow of the program that was described in the RFC, as well as to assist in coding, especially when working with unfamiliar libraries such as sockets, threading, hashlib, etc. Additionally, these tools were used to help debug the code.
+AI tools, specifically Gemini, Claude, and ChatGPT, were used to understand the flow of the program that was described in the RFC, as well as to assist in coding, especially when working with unfamiliar libraries such as sockets, threading, hashlib, etc. Additionally, these tools were used to help debug the code through generating test files and explaining through the chat window descriptions of errors.
 
 ---
 **Limitations and Deviations From the RFC**
