@@ -79,17 +79,9 @@ class ResourceTrading:
         })
 
     def on_resource_buy(self, sender_seat, payload):
-        """
-        Triggered when a neighbor commits to buying from our offer.
-        Refusal is illegal; record the incoming coins.
-        """
         left_seat, right_seat = self.get_adjacent_seats()
         if sender_seat not in (left_seat, right_seat):
-            return  # Ignore non-adjacent buys
-
-        coins_received = payload["coins"]
-        if coins_received > 0:
-            self.game_logic.add_coins(coins_received)
+            return
 
     # BUYER SIDE: Main entry point called from DraftEngine.resolve_action
     def pay_for_resources(self, cost, seat, card_id, draft_engine, direct_coin_cost=0):
@@ -177,7 +169,8 @@ class ResourceTrading:
             resources_bought.append({
                 "from_seat": purchase["seat"],
                 "resource": purchase["resource"],
-                "qty": purchase["qty"]
+                "qty": purchase["qty"],
+                "coins": purchase["coins"]
             })
 
         # Deduct the total coins after all purchases are committed.
