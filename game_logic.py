@@ -1,10 +1,3 @@
-"""
-Important integration note:
-ResourceTrading.run() is specifically a card-building operation: it calls
-force_build_card(). It must therefore not be used to pay for a Wonder stage.
-Wonder-stage payment is handled separately here.
-"""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +31,7 @@ class PlayerView:
     """Local game state for one seat."""
 
     seat: int
-    coins: int = 3  # was 7; 7 Wonders starts with 3
+    coins: int = 3  # 7 Wonders starts with 3 coins
     built: List[Tuple[str, int]] = field(default_factory=list)  # (card_id, age built)
     stage_ages: List[int] = field(default_factory=list)  # age of each wonder stage, in build order
     military_tokens: List[int] = field(default_factory=list)
@@ -120,8 +113,6 @@ class GameLogic:
             if not isinstance(card, dict) or "name" not in card:
                 raise ValueError("Every card entry must be an object with a name.")
             name = str(card["name"])
-            if name in result:
-                result[name] = card
             result[name] = card
         return result
 
@@ -328,16 +319,87 @@ class GameLogic:
     # Action selection
     # ------------------------------------------------------------------
 
+    def can_build_card(self, card_id: str, seat: Optional[int] = None) -> bool:
+        """Return True if `seat` can legally build `card_id` using own production,
+        neighbor tradable production, and available coins."""
+        target_seat = self.my_seat if seat is None else seat
+        view = self._view(target_seat)
+
+        if card_id in view.built_card_ids or card_id in view.tableau:
+            return False
+
+        missing = self.get_missing_resources(card_id, target_seat)
+        total_coin_cost = self.get_card_coin_cost(card_id)
+
+        if not missing:
+            return view.coins >= total_coin_cost
+
+        left_seat = (target_seat - 1) % self.num_players
+        right_seat = (target_seat + 1) % self.num_players
+        neighbors = [("LEFT", left_seat)]
+        if right_seat != left_seat:
+            neighbors.append(("RIGHT", right_seat))
+
+        buyer_cards = {
+            self._card(built_id).get("name", built_id)
+            for built_id in view.tableau
+        }
+
+        for resource, qty_needed in missing.items():
+            offers: List[Tuple[int, int]] = []
+            for direction, neighbor_seat in neighbors:
+                avail = self.get_tradable_production(neighbor_seat, resource)
+                if avail <= 0:
+                    continue
+
+                price = 2
+                if resource in RAW_MATERIALS:
+                    if direction == "LEFT" and (
+                        "West Trading Post" in buyer_cards
+                        or "WEST_TRADING_POST" in buyer_cards
+                    ):
+                        price = 1
+                    elif direction == "RIGHT" and (
+                        "East Trading Post" in buyer_cards
+                        or "EAST_TRADING_POST" in buyer_cards
+                    ):
+                        price = 1
+                    elif (
+                        view.wonder is not None
+                        and view.wonder.id in ("Olympia", "OLYMPIA_B")
+                        and view.wonder.side == "B"
+                        and view.wonder.stages_built >= 1
+                    ):
+                        price = 1
+                elif resource in MANUFACTURED_GOODS and (
+                    "Marketplace" in buyer_cards
+                    or "MARKETPLACE" in buyer_cards
+                ):
+                    price = 1
+
+                offers.append((price, avail))
+
+            offers.sort(key=lambda item: item[0])
+            remaining = qty_needed
+            for price, avail in offers:
+                take = min(remaining, avail)
+                total_coin_cost += take * price
+                remaining -= take
+                if remaining == 0:
+                    break
+
+            if remaining > 0:
+                return False
+
+        return view.coins >= total_coin_cost
+
     def choose_action(self, hand: list, turn: int) -> Any:
         if self.chooser is None:
             raise GameLogicError(
                 "No chooser was supplied. Pass the ConsoleIO/auto chooser from main.py."
             )
 
-        def can_build(card):
-            return len(self.get_missing_resources(card, self.my_seat)) == 0
-
-        return self.chooser(hand, turn, can_build)
+        return self.chooser(hand, turn, self.can_build_card)
 
     # ------------------------------------------------------------------
     # Building and discarding
@@ -347,9 +409,10 @@ class GameLogic:
         view = self._view(seat)
         card = self._card(card_id)
 
-        if card_id in view.built_card_ids:
+        if card_id in view.built_card_ids or card_id in view.tableau:
             raise GameLogicError(f"Card already built by seat {seat}: {card_id}")
 
+        view.built_card_ids.add(card_id)
         view.tableau.append(card_id)
         view.built.append((card_id, age))
 
@@ -391,17 +454,20 @@ class GameLogic:
         count = 0
         for seat in range(self.num_players):
             if seat == view.seat and "own" in scope:
-                tableau = self._view(seat).tableau
+                target_view = self._view(seat)
             elif seat == (view.seat - 1) % self.num_players and "left" in scope:
-                tableau = self._view(seat).tableau
+                target_view = self._view(seat)
             elif seat == (view.seat + 1) % self.num_players and "right" in scope:
-                tableau = self._view(seat).tableau
+                target_view = self._view(seat)
             else:
                 continue
 
-            for card_id in tableau:
-                if self._card(card_id).get("color") == per:
-                    count += 1
+            if per == "WONDER_STAGE":
+                count += len(target_view.wonder_stages)
+            else:
+                for built_id in target_view.tableau:
+                    if self._card(built_id).get("color") == per:
+                        count += 1
 
         view.coins += amount * count
 
@@ -413,11 +479,10 @@ class GameLogic:
         self._last_discarded_card[self.my_seat] = card_id
 
     def discard_hidden(self, card_id: str) -> None:
-        """Discard a face-down card without revealing its identity to the log."""
+        """Set aside the unplayed 7th card face-down at the end of Turn 6 (no +3 coins)."""
         view = self._view(self.my_seat)
         if card_id not in view.discarded:
             view.discarded.append(card_id)
-        view.coins += 3
         self._last_discarded_card[self.my_seat] = card_id
 
     # ------------------------------------------------------------------
@@ -439,8 +504,6 @@ class GameLogic:
             return {}
         if len(options) == 1:
             return options[0]
-        # For a choice production, prefer the first listed option by default.
-        # The production choice remains deterministic across peers.
         return options[0]
 
     def _can_pay_without_trade(self, cost: Dict[str, int], seat: int) -> bool:
@@ -459,7 +522,6 @@ class GameLogic:
         neighbor trading. If the required resources cannot be obtained,
         the action falls back to DISCARD.
         """
-
         view = self._view(seat)
         stage = self._next_wonder_stage(seat)
 
@@ -478,7 +540,6 @@ class GameLogic:
             for resource, quantity in (stage.get("cost", {}) or {}).items()
         }
 
-        # Pay for the Wonder stage using the shared resource-trading system.
         payment = resource_trading.pay_for_resources(
             cost=cost,
             seat=seat,
@@ -486,13 +547,11 @@ class GameLogic:
             draft_engine=draft_engine
         )
 
-        # ResourceTrading already performed the fallback discard.
         if payment is None:
             return None
 
         stage_index = int(stage["stage"])
 
-        # Apply Wonder stage construction.
         view.wonder.stages_built += 1
         view.wonder_stages.append(stage_index)
         view.stage_ages.append(self.current_age)
@@ -510,21 +569,26 @@ class GameLogic:
         elif special == "PLAY_DISCARDED":
             view.discarded_card_available = True
 
-        # Mark the selected card as consumed by the Wonder construction.
         view.discarded.append(card_id)
-
-        # The stage's production effect begins after the stage is completed.
         payment["resources_used"] = cost
 
         return stage_index, payment
 
     # ------------------------------------------------------------------
-    # Applying actions announced by other peers
+    # Applying actions announced by peers (and local trade payouts)
     # ------------------------------------------------------------------
+
+    def _credit_resource_sellers(self, buyer_seat: int, payment: dict) -> None:
+        for purchase in payment.get("resources_bought", []) or []:
+            seller = int(purchase["from_seat"])
+            amount = int(purchase["qty"]) * self._unit_price_from_announcement(
+                buyer_seat, seller, purchase["resource"]
+            )
+            self._view(seller).coins += amount
 
     def apply_public_action(self, seat: int, payload: dict) -> None:
         """
-        Apply a peer's announced public action to this local game view.
+        Apply an announced public action to this local game view.
 
         Payload shape is the Draft ACTION_ANNOUNCE shape:
           BUILD:        {action, age, turn, card_id, cost_paid}
@@ -547,28 +611,33 @@ class GameLogic:
             card_id = payload.get("card_id")
             if not card_id:
                 raise GameLogicError("BUILD announcement is missing card_id.")
-            self.force_build_card(card_id, seat, age)
+
             payment = payload.get("cost_paid", {}) or {}
             coins = int(payment.get("coins", 0))
-            # The local player's payment was already applied by ResourceTrading.
-            if seat != self.my_seat and coins:
-                if view.coins < coins:
-                    raise GameLogicError(
-                        f"Seat {seat} cannot pay the announced {coins} coins."
-                    )
-                view.coins -= coins
 
-            for purchase in payment.get("resources_bought", []) or []:
-                seller = int(purchase["from_seat"])
-                amount = int(purchase["qty"]) * self._unit_price_from_announcement(
-                    seat, seller, purchase["resource"]
+            # Validate coin balance BEFORE mutating state.
+            if seat != self.my_seat and coins > view.coins:
+                raise GameLogicError(
+                    f"Seat {seat} cannot pay the announced {coins} coins (has {view.coins})."
                 )
-                self._view(seller).coins += amount
+
+            # Credit sellers BEFORE force_build_card adds any new trading discount cards.
+            self._credit_resource_sellers(seat, payment)
+
+            # Local player's coin deduction and card build were already applied by ResourceTrading.
+            if seat != self.my_seat:
+                if coins:
+                    view.coins -= coins
+                self.force_build_card(card_id, seat, age)
 
         elif action == "WONDER_STAGE":
             announced_index = int(payload.get("stage_index", -1))
+            payment = payload.get("cost_paid", {}) or {}
+            coins = int(payment.get("coins", 0))
+
             # Avoid double-counting if build_next_wonder_stage already applied our own stage.
             if seat == self.my_seat and announced_index in view.wonder_stages:
+                self._credit_resource_sellers(seat, payment)
                 self._applied_actions.add(identity)
                 return
 
@@ -580,6 +649,15 @@ class GameLogic:
                     f"Seat {seat} announced Wonder stage {announced_index}, "
                     f"but the next stage is {stage['stage']}."
                 )
+
+            if seat != self.my_seat and coins > view.coins:
+                raise GameLogicError(
+                    f"Seat {seat} cannot pay the announced {coins} coins (has {view.coins})."
+                )
+
+            self._credit_resource_sellers(seat, payment)
+            if seat != self.my_seat and coins:
+                view.coins -= coins
 
             view.wonder.stages_built += 1
             view.wonder_stages.append(announced_index)
@@ -594,8 +672,9 @@ class GameLogic:
                 view.discarded_card_available = True
 
         elif action == "DISCARD":
-            # The actual card is intentionally not disclosed in the public action.
-            view.coins += 3
+            # Local player's +3 coins was already applied by discard() / _fallback_to_discard().
+            if seat != self.my_seat:
+                view.coins += 3
 
         else:
             raise GameLogicError(f"Unknown announced action: {action}")
@@ -625,7 +704,7 @@ class GameLogic:
                 return 1
             if (
                 buyer.wonder is not None
-                and buyer.wonder.id == "Olympia"
+                and buyer.wonder.id in ("Olympia", "OLYMPIA_B")
                 and buyer.wonder.side == "B"
                 and buyer.wonder.stages_built >= 1
             ):
@@ -637,10 +716,6 @@ class GameLogic:
             return 1
 
         return 2
-
-    # ------------------------------------------------------------------
-    # Convenience methods for scoring / other game modules
-    # ------------------------------------------------------------------
 
     def get_tableau(self, seat: int) -> List[str]:
         return list(self._view(seat).tableau)
