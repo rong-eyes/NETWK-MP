@@ -452,6 +452,8 @@ class Draft:
 
         # Announcement barrier
         self.wait_for_announcements()
+        self.wait_until_announcements_applied()   
+        self.game_logic.settle_coin_rules()
 
         # Set the expected sender BEFORE processing pending hand passes.
         self.expected_hand_sender = self.get_incoming_neighbour()
@@ -872,8 +874,20 @@ class Draft:
 
                 self.condition.wait(timeout=0.1)
 
+    def wait_until_announcements_applied(self):
+        expected = set(self.peer.live)
+        with self.condition:
+            while True:
+                if self.disconnect.alive_count() < 3:
+                    raise DraftError("Fewer than 3 players remain. The game must abort.")
+                done = {sid for (sid, age, turn) in self.processed_announcements
+                        if age == self.age and turn == self.current_turn}
+                done.add(self.peer.my_id)             # our own was applied locally in announce_action
+                if (expected & set(self.peer.live)) <= done:
+                    return
+                self.condition.wait(timeout=0.05)
+
     # Hand pass
-    
     def hand_pass(self):
         outgoing_id = self.get_outgoing_neighbour()
         incoming_id = self.get_incoming_neighbour()
