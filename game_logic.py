@@ -87,6 +87,7 @@ class GameLogic:
         self._applied_actions: Set[Tuple[int, int, int, str]] = set()
         self._pending_hidden_discards: Dict[int, str] = {}
         self._last_discarded_card: Dict[int, str] = {}
+        self._pending_coin_rules: List[Tuple[int, str]] = []
 
     # ------------------------------------------------------------------
     # Data loading
@@ -435,9 +436,8 @@ class GameLogic:
             else:
                 view.chain_symbols.update(chain_from if isinstance(chain_from, list) else [])
 
-        # Apply fixed coin effects from structured card rules when their
-        # condition can be evaluated from this player's current tableau.
-        self._apply_coin_rule(view, card)
+        if isinstance(card.get("coins_rule"), dict):
+            self._pending_coin_rules.append((seat, card_id))
 
     def _apply_coin_rule(self, view: PlayerView, card: dict) -> None:
         rule = card.get("coins_rule")
@@ -470,6 +470,12 @@ class GameLogic:
                         count += 1
 
         view.coins += amount * count
+
+    def settle_coin_rules(self) -> None:
+        """Pay out coins_rule cards once per turn, after every seat's build is in."""
+        for seat, card_id in self._pending_coin_rules:
+            self._apply_coin_rule(self._view(seat), self._card(card_id))
+        self._pending_coin_rules.clear()
 
     def discard(self, card_id: str) -> None:
         view = self._view(self.my_seat)
@@ -574,17 +580,18 @@ class GameLogic:
 
         return stage_index, payment
 
-    # ------------------------------------------------------------------
-    # Applying actions announced by peers (and local trade payouts)
-    # ------------------------------------------------------------------
-
-    def _credit_resource_sellers(self, buyer_seat: int, payment: dict) -> None:
-        for purchase in payment.get("resources_bought", []) or []:
-            seller = int(purchase["from_seat"])
-            amount = int(purchase["qty"]) * self._unit_price_from_announcement(
-                buyer_seat, seller, purchase["resource"]
-            )
+    def _credit_resource_sellers(self, buyer_seat: int, payment: dict) -> int:
+        total = 0
+        for p in payment.get("resources_bought", []) or []:
+            seller = int(p["from_seat"])
+            if "coins" in p:                      # exact amount actually paid
+                amount = int(p["coins"])
+            else:                                 # fallback only
+                amount = int(p["qty"]) * self._unit_price_from_announcement(
+                    buyer_seat, seller, p["resource"])
             self._view(seller).coins += amount
+            total += amount
+        return total
 
     def apply_public_action(self, seat: int, payload: dict) -> None:
         """
