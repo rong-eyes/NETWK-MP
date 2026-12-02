@@ -834,7 +834,7 @@ class Draft:
             payload
         )
 
-        if added and not (local and self.local_action_applied):
+        if added:
             self.game_logic.apply_public_action(
                 self.seat_of[sender_id],
                 payload
