@@ -3,7 +3,7 @@ import uuid
 RAW_MATERIALS = {"WOOD", "ORE", "STONE", "CLAY"}
 MANUFACTURED_GOODS = {"GLASS", "PAPYRUS", "TEXTILE"}
 
-T_RESOURCE_TIMEOUT = 2.0  # Section 10 timeout in seconds
+T_RESOURCE_TIMEOUT = 5.0  # Section 10 timeout in seconds
 
 
 class ResourceTrading:
