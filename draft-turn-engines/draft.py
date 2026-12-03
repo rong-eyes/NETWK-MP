@@ -542,7 +542,7 @@ class Draft:
         )
 
     def wait_for_commits(self):
-        deadline = time.monotonic() + Timing.t_turn_timeout
+        deadline = time.monotonic() + self.peer.t.t_turn_timeout
 
         while True:
             self.process_pending_messages()
