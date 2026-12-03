@@ -10,8 +10,11 @@ from typing import Callable, Iterable, Optional
 from common.constants import INCIDENT_ID_HEX_LEN, DisconnectReason, ErrorCode
 from message.messages import DETAIL_MAX_BYTES, Disconnect, ErrorReport, Ping
 from common.protocol import MIN_PLAYERS, MsgType
-from verbose import verbose as _verbose
 
+try:
+    import verbose as _verbose
+except ImportError:
+    _verbose = None
 
 def _default_log(text: str) -> None:
     fn = getattr(_verbose, "info", None)
