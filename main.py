@@ -493,8 +493,9 @@ def parse_args():
     p.add_argument("--host", help="IP advertised to peers (default: auto-detected)")
     p.add_argument("--port", type=int, default=0, help="game UDP port (default: any free port)")
     p.add_argument("--bcast", default="255.255.255.255", help="broadcast address for the lobby")
-    p.add_argument("--turn-timeout", type=float, default=8.0,
-                   help="T_TURN_TIMEOUT seconds; use the SAME value on every peer, raise it for human play")
+    p.add_argument("--turn-timeout", type=float, default=9.0,
+                help="T_TURN_TIMEOUT seconds (RFC default 8; 30 gives users time to think). "
+                    "Use the SAME value on every peer")
     p.add_argument("--lobby-timeout", type=float, default=120.0, help="T_LOBBY_TIMEOUT seconds")
     p.add_argument("--cards", default="randomness_ceremony/cards.json")
     p.add_argument("--wonders", default="randomness_ceremony/wonders.json")
