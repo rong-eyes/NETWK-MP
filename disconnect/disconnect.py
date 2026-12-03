@@ -10,13 +10,7 @@ from typing import Callable, Iterable, Optional
 from common.constants import INCIDENT_ID_HEX_LEN, DisconnectReason, ErrorCode
 from message.messages import DETAIL_MAX_BYTES, Disconnect, ErrorReport, Ping
 from common.protocol import MIN_PLAYERS, MsgType
-
-# Delete this block later, just to try verbose
-try:
-    import verbose as _verbose
-except ImportError:
-    _verbose = None
-
+from verbose import verbose as _verbose
 
 
 def _default_log(text: str) -> None:
